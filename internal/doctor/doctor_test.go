@@ -40,6 +40,18 @@ func (m *mockDoctorAdmin) TriggerBackup(context.Context, instance.ConnectionName
 func (m *mockDoctorAdmin) WaitOperation(context.Context, string, string, time.Duration) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{}, nil
 }
+func (m *mockDoctorAdmin) CloneInstance(context.Context, instance.ConnectionName, gcp.CloneRequest) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-clone", Status: "DONE"}, nil
+}
+func (m *mockDoctorAdmin) PatchInstance(context.Context, instance.ConnectionName, string, map[string]string) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-patch", Status: "DONE"}, nil
+}
+func (m *mockDoctorAdmin) DeleteInstance(context.Context, instance.ConnectionName) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-del", Status: "DONE"}, nil
+}
+func (m *mockDoctorAdmin) CreateIAMUser(context.Context, instance.ConnectionName, string, bool) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-user", Status: "DONE"}, nil
+}
 func (m *mockDoctorAdmin) DetectIdentity(context.Context) (gcp.IdentityInfo, error) {
 	return m.ident, m.identErr
 }

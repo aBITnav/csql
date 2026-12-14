@@ -11,10 +11,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aBITnav/csql/internal/agent"
 	"github.com/aBITnav/csql/internal/config"
 	"github.com/aBITnav/csql/internal/dbinspect"
+	"github.com/aBITnav/csql/internal/explain"
 	"github.com/aBITnav/csql/internal/gcp"
 	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/schema"
 	"github.com/aBITnav/csql/internal/tunnel"
 	"github.com/aBITnav/csql/internal/ui"
 	"github.com/spf13/cobra"
@@ -39,6 +42,8 @@ func (e *ExitError) Unwrap() error { return e.Err }
 type Deps struct {
 	AdminFactory     func(ctx context.Context) (gcp.AdminClient, error)
 	InspectorFactory func(ctx context.Context, p dbinspect.OpenParams) (dbinspect.Inspector, error)
+	SchemaFn         func(ctx context.Context) ([]schema.TableDef, error)
+	ExplainFn        func(ctx context.Context, sqlText string, analyze bool) (explain.Report, error)
 	DialOverride     tunnel.DialFunc
 	Stdin            io.Reader
 	Stdout           io.Writer
@@ -54,6 +59,8 @@ type App struct {
 	Project    string
 	Profile    string
 	JSONOutput bool
+	AgentMode  bool
+	MaxTokens  int
 	NoColor    bool
 	LogLevel   string
 	Yes        bool
@@ -62,6 +69,15 @@ type App struct {
 	Cfg     *config.Config
 	Logger  *slog.Logger
 	Printer *ui.Printer
+}
+
+// EmitAgentSuccess writes a deterministic `--agent` JSON success envelope bounded by MaxTokens.
+func (a *App) EmitAgentSuccess(command string, data any) error {
+	return agent.WriteEnvelope(a.Deps.Stdout, agent.Envelope{
+		OK:      true,
+		Command: command,
+		Data:    data,
+	}, a.MaxTokens)
 }
 
 // NewRootCmd constructs the complete `csql` Cobra command tree.
@@ -98,10 +114,16 @@ manage background proxy binaries, port collisions, or manual connection strings:
 
   • csql ls              Discover Cloud SQL instances, IPs, IAM flags, and backup/PITR posture
   • csql connect         1-command ephemeral tunnel + interactive psql/mysql/pgcli/mycli shell
-  • csql query           One-shot SQL runner (table/json/csv) with server-side --read-only guard
+  • csql query           One-shot SQL runner (table/json/csv) with --read-only & --mask-pii
   • csql stat / top      Live internal DB health, active queries, lock chains & slow query digests
   • csql schema          Table sizes, dead-tuple bloat ratios & unused index audit
-  • csql run -- <cmd>    Inject DATABASE_URL for migrations/apps with optional --verify-backup guard
+  • csql context         Token-efficient FK-graph schema digest & Mermaid ER diagram for AI agents
+  • csql mcp / skill     Built-in guardrailed stdio MCP server & 1-command Agent Skill installer
+  • csql lint-migration  Zero-downtime SQL migration lock linter (CONCURRENTLY, NOT VALID, ops queue)
+  • csql explain/advise  Safe rolled-back EXPLAIN ANALYZE diagnostics & HypoPG index advisor
+  • csql pool-audit      Fleet connection-pool oversubscription math & idle-in-transaction leak audit
+  • csql iam / branch    Role-preset IAM DB provisioning & TTL-labeled Fast Clone ephemeral branches
+  • csql run -- <cmd>    Inject DATABASE_URL with --verify-backup, --lint-file & --wait-ops-queue
   • csql doctor          9-point connectivity, IAM, network, TLS & live mTLS dial diagnostics
   • csql token           Mint short-lived Cloud SQL IAM OAuth2 token (aws rds generate-db-auth-token parity)
   • csql gui <tool>      Launch TablePlus, DBeaver, DataGrip, or VS Code against a live tunnel
@@ -111,6 +133,10 @@ manage background proxy binaries, port collisions, or manual connection strings:
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if app.AgentMode {
+				app.JSONOutput = true
+				app.NoColor = true
+			}
 			app.Logger = buildLogger(app.LogLevel, app.Deps.Stderr)
 			app.Printer = ui.NewPrinter(app.Deps.Stdout, app.Deps.Stderr, app.Deps.Stdin, app.JSONOutput, app.NoColor)
 
@@ -142,6 +168,8 @@ manage background proxy binaries, port collisions, or manual connection strings:
 	pf.StringVarP(&app.Project, "project", "P", "", "GCP project ID (overrides GOOGLE_CLOUD_PROJECT and .csql.yaml)")
 	pf.StringVarP(&app.Profile, "profile", "p", "", "Named profile from .csql.yaml (e.g., dev, staging, prod)")
 	pf.BoolVar(&app.JSONOutput, "json", false, "Emit structured JSON output")
+	pf.BoolVar(&app.AgentMode, "agent", false, "Agent-optimized mode: compact deterministic JSON envelopes, structured error codes, no ANSI colors")
+	pf.IntVar(&app.MaxTokens, "max-tokens", 0, "Optional approximate token budget ceiling for agent output (0 = unlimited)")
 	pf.BoolVar(&app.NoColor, "no-color", false, "Disable ANSI colors")
 	pf.StringVar(&app.LogLevel, "log-level", "warn", "Log verbosity: debug, info, warn, error")
 	pf.BoolVarP(&app.Yes, "yes", "y", false, "Skip interactive confirmation prompts (for CI / automation)")
@@ -154,6 +182,15 @@ manage background proxy binaries, port collisions, or manual connection strings:
 		newStatCmd(app),
 		newTopCmd(app),
 		newSchemaCmd(app),
+		newContextCmd(app),
+		newExplainCmd(app),
+		newAdviseCmd(app),
+		newPoolAuditCmd(app),
+		newLintMigrationCmd(app),
+		newMCPCmd(app),
+		newSkillCmd(app),
+		newIAMCmd(app),
+		newBranchCmd(app),
 		newProxyCmd(app),
 		newRunCmd(app),
 		newDoctorCmd(app),

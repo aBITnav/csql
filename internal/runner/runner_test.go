@@ -39,6 +39,18 @@ func (s *stubAdmin) TriggerBackup(context.Context, instance.ConnectionName, stri
 func (s *stubAdmin) WaitOperation(context.Context, string, string, time.Duration) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{Name: "op-1", Status: "DONE"}, nil
 }
+func (s *stubAdmin) CloneInstance(context.Context, instance.ConnectionName, gcp.CloneRequest) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-clone", Status: "DONE"}, nil
+}
+func (s *stubAdmin) PatchInstance(context.Context, instance.ConnectionName, string, map[string]string) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-patch", Status: "DONE"}, nil
+}
+func (s *stubAdmin) DeleteInstance(context.Context, instance.ConnectionName) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-del", Status: "DONE"}, nil
+}
+func (s *stubAdmin) CreateIAMUser(context.Context, instance.ConnectionName, string, bool) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-user", Status: "DONE"}, nil
+}
 func (s *stubAdmin) DetectIdentity(context.Context) (gcp.IdentityInfo, error) {
 	return gcp.IdentityInfo{Principal: "dev@example.com", TokenValid: true}, nil
 }

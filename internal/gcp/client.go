@@ -192,6 +192,66 @@ func (c *SQLAdminClient) TriggerBackup(ctx context.Context, cn instance.Connecti
 	return mapOperation(op), nil
 }
 
+// CloneInstance creates a Cloud SQL Fast Clone (or Point-in-Time Recovery clone) via instances.clone.
+func (c *SQLAdminClient) CloneInstance(ctx context.Context, src instance.ConnectionName, req CloneRequest) (OperationInfo, error) {
+	cloneCtx := &sqladmin.CloneContext{
+		DestinationInstanceName: req.DestinationName,
+	}
+	if req.PointInTime != nil && !req.PointInTime.IsZero() {
+		cloneCtx.PointInTime = req.PointInTime.UTC().Format(time.RFC3339)
+	}
+	op, err := c.svc.Instances.Clone(src.Project, src.Instance, &sqladmin.InstancesCloneRequest{
+		CloneContext: cloneCtx,
+	}).Context(ctx).Do()
+	if err != nil {
+		return OperationInfo{}, fmt.Errorf("cloning %s -> %s: %w", src.String(), req.DestinationName, err)
+	}
+	return mapOperation(op), nil
+}
+
+// PatchInstance updates tier and/or userLabels on a Cloud SQL instance (used for branch right-sizing & TTL tags).
+func (c *SQLAdminClient) PatchInstance(ctx context.Context, cn instance.ConnectionName, tier string, labels map[string]string) (OperationInfo, error) {
+	settings := &sqladmin.Settings{}
+	if tier != "" {
+		settings.Tier = tier
+	}
+	if len(labels) > 0 {
+		settings.UserLabels = labels
+	}
+	op, err := c.svc.Instances.Patch(cn.Project, cn.Instance, &sqladmin.DatabaseInstance{
+		Settings: settings,
+	}).Context(ctx).Do()
+	if err != nil {
+		return OperationInfo{}, fmt.Errorf("patching instance %s: %w", cn.String(), err)
+	}
+	return mapOperation(op), nil
+}
+
+// DeleteInstance permanently deletes an ephemeral Cloud SQL instance (used by `csql branch destroy|reap`).
+func (c *SQLAdminClient) DeleteInstance(ctx context.Context, cn instance.ConnectionName) (OperationInfo, error) {
+	op, err := c.svc.Instances.Delete(cn.Project, cn.Instance).Context(ctx).Do()
+	if err != nil {
+		return OperationInfo{}, fmt.Errorf("deleting instance %s: %w", cn.String(), err)
+	}
+	return mapOperation(op), nil
+}
+
+// CreateIAMUser registers a Cloud SQL IAM user or service account login on the instance.
+func (c *SQLAdminClient) CreateIAMUser(ctx context.Context, cn instance.ConnectionName, dbUser string, isServiceAccount bool) (OperationInfo, error) {
+	userType := "CLOUD_IAM_USER"
+	if isServiceAccount {
+		userType = "CLOUD_IAM_SERVICE_ACCOUNT"
+	}
+	op, err := c.svc.Users.Insert(cn.Project, cn.Instance, &sqladmin.User{
+		Name: dbUser,
+		Type: userType,
+	}).Context(ctx).Do()
+	if err != nil {
+		return OperationInfo{}, fmt.Errorf("creating Cloud SQL IAM user %q on %s: %w", dbUser, cn.String(), err)
+	}
+	return mapOperation(op), nil
+}
+
 // WaitOperation polls a Cloud SQL operation until status reaches DONE or ctx expires.
 func (c *SQLAdminClient) WaitOperation(ctx context.Context, project, opName string, pollInterval time.Duration) (OperationInfo, error) {
 	if pollInterval <= 0 {
@@ -374,6 +434,12 @@ func mapDatabaseInstance(item *sqladmin.DatabaseInstance) InstanceInfo {
 		info.AvailabilityType = item.Settings.AvailabilityType
 		info.DiskSizeGB = item.Settings.DataDiskSizeGb
 		info.DiskType = item.Settings.DataDiskType
+		if len(item.Settings.UserLabels) > 0 {
+			info.Labels = make(map[string]string, len(item.Settings.UserLabels))
+			for k, v := range item.Settings.UserLabels {
+				info.Labels[k] = v
+			}
+		}
 		if item.Settings.StorageAutoResize != nil {
 			info.DiskAutoResize = *item.Settings.StorageAutoResize
 		}
