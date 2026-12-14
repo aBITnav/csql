@@ -145,6 +145,8 @@ func NewFromSQLDB(db *sql.DB, engine instance.Engine, database string) Inspector
 	switch engine {
 	case instance.EngineMySQL:
 		return &mysqlInspector{db: db, database: database}
+	case instance.EngineSQLServer:
+		return &mssqlInspector{db: db, database: database}
 	default:
 		return &postgresInspector{db: db, database: database}
 	}

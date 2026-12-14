@@ -264,8 +264,10 @@ func LoadLiveTables(ctx context.Context, db *sql.DB, engine instance.Engine) ([]
 		return loadPostgresTables(ctx, db)
 	case instance.EngineMySQL:
 		return loadMySQLTables(ctx, db)
+	case instance.EngineSQLServer:
+		return loadSQLServerTables(ctx, db)
 	default:
-		return nil, fmt.Errorf("schema context extraction is supported for postgres and mysql (got %q)", engine)
+		return nil, fmt.Errorf("schema context extraction is supported for postgres, mysql, and sqlserver (got %q)", engine)
 	}
 }
 
@@ -416,6 +418,50 @@ func loadMySQLTables(ctx context.Context, db *sql.DB) ([]TableDef, error) {
 			Nullable:   strings.EqualFold(nullable, "YES"),
 			PrimaryKey: key == "PRI",
 			PII:        piiCat,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]TableDef, 0, len(tableMap))
+	for _, td := range tableMap {
+		out = append(out, *td)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func loadSQLServerTables(ctx context.Context, db *sql.DB) ([]TableDef, error) {
+	tableMap := make(map[string]*TableDef)
+	rows, err := db.QueryContext(ctx, `
+		SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE
+		FROM INFORMATION_SCHEMA.COLUMNS
+		WHERE TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA')
+		ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("querying sqlserver columns: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sch, tbl, col, dt, nullable string
+		if err := rows.Scan(&sch, &tbl, &col, &dt, &nullable); err != nil {
+			return nil, err
+		}
+		k := sch + "." + tbl
+		td, ok := tableMap[k]
+		if !ok {
+			td = &TableDef{Schema: sch, Name: tbl}
+			tableMap[k] = td
+		}
+		piiCat, _ := redact.IsSensitiveColumn(col)
+		td.Columns = append(td.Columns, ColumnDef{
+			Name:     col,
+			Type:     dt,
+			Nullable: strings.EqualFold(nullable, "YES"),
+			PII:      piiCat,
 		})
 	}
 	if err := rows.Err(); err != nil {

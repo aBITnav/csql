@@ -16,9 +16,19 @@ import (
 	"github.com/aBITnav/csql/internal/explain"
 	"github.com/aBITnav/csql/internal/gcp"
 	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/logs"
 	"github.com/aBITnav/csql/internal/runner"
 	"github.com/aBITnav/csql/internal/schema"
 )
+
+type fakeLogClient struct{}
+
+func (f *fakeLogClient) List(_ context.Context, _ logs.QueryOptions) ([]logs.Entry, string, error) {
+	return []logs.Entry{
+		{Timestamp: time.Now().UTC(), Severity: "ERROR", Message: "FATAL: sorry, too many clients already"},
+		{Timestamp: time.Now().UTC(), Severity: "WARNING", Message: "LOG: duration: 1520.0 ms statement: SELECT * FROM orders"},
+	}, `resource.type="cloudsql_database"`, nil
+}
 
 type cliMockAdmin struct {
 	instances []gcp.InstanceInfo
@@ -239,6 +249,30 @@ func TestCLIEndToEndCommands(t *testing.T) {
 					},
 				}, nil
 			},
+			SchemaByTargetFn: func(_ context.Context, target string) ([]schema.TableDef, error) {
+				if target == "staging" {
+					return []schema.TableDef{
+						{
+							Schema: "public", Name: "orders", ApproxRows: 1000,
+							Columns: []schema.ColumnDef{
+								{Name: "id", Type: "bigint", PrimaryKey: true},
+								{Name: "status", Type: "text", Nullable: false},
+								{Name: "currency", Type: "text", Nullable: true},
+							},
+						},
+					}, nil
+				}
+				return []schema.TableDef{
+					{
+						Schema: "public", Name: "orders", ApproxRows: 500000,
+						Columns: []schema.ColumnDef{
+							{Name: "id", Type: "bigint", PrimaryKey: true},
+							{Name: "status", Type: "text", Nullable: false},
+						},
+					},
+				}, nil
+			},
+			LogClient: &fakeLogClient{},
 			ExplainFn: func(context.Context, string, bool) (explain.Report, error) {
 				return explain.Report{
 					Engine:           instance.EnginePostgres,
@@ -427,7 +461,26 @@ func TestCLIEndToEndCommands(t *testing.T) {
 		t.Fatalf("csql branch destroy failed: out=%q err=%v", out, err)
 	}
 
-	// 12. Verify backup guard returns ExitCodeBackupGuardFailed (2) on unsafe instance
+	// 12. Phase D: csql diff (--format sql & --strict exit 5), csql logs (--agent anomalies), csql top --tui
+	out, _, err = runCmd("diff", "--from", "staging", "--to", "prod", "--format", "sql")
+	if err != nil || !strings.Contains(out, "ADD COLUMN currency") || !strings.Contains(out, "SET lock_timeout = '3s';") {
+		t.Fatalf("csql diff --format sql failed: out=%q err=%v", out, err)
+	}
+	_, _, err = runCmd("diff", "--from", "staging", "--to", "prod", "--strict", "--agent")
+	var driftErr *ExitError
+	if !errors.As(err, &driftErr) || driftErr.Code != ExitCodeDriftDetected {
+		t.Fatalf("expected ExitCodeDriftDetected (5), got %v", err)
+	}
+	out, _, err = runCmd("logs", "-i", "acme-proj:us-central1:prod-pg", "--agent")
+	if err != nil || !strings.Contains(out, "TOO_MANY_CLIENTS") || !strings.Contains(out, "SLOW_QUERY_LOG") {
+		t.Fatalf("csql logs --agent failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmdWithStdin("23q", "top", "-i", "acme-proj:us-central1:prod-pg", "--tui")
+	if err != nil || !strings.Contains(out, "csql top --tui") {
+		t.Fatalf("csql top --tui failed: out=%q err=%v", out, err)
+	}
+
+	// 13. Verify backup guard returns ExitCodeBackupGuardFailed (2) on unsafe instance
 	mock.instances[0].PITREnabled = false
 	_, _, err = runCmd("backup", "status", "-i", "acme-proj:us-central1:prod-pg")
 	var exitErr *ExitError

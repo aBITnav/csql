@@ -154,7 +154,38 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "emulator": "csql"})
 	})
 	mux.HandleFunc("/v1/projects/", s.handleV1Projects)
+	mux.HandleFunc("/v2/entries:list", s.handleV2LogEntriesList)
 	return mux
+}
+
+func (s *Server) handleV2LogEntriesList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	now := time.Now().UTC()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries": []map[string]any{
+			{
+				"timestamp":   now.Add(-2 * time.Minute).Format(time.RFC3339),
+				"severity":    "ERROR",
+				"logName":     "projects/local-dev/logs/cloudsql.googleapis.com%2Fpostgres.log",
+				"textPayload": "FATAL: sorry, too many clients already",
+			},
+			{
+				"timestamp":   now.Add(-5 * time.Minute).Format(time.RFC3339),
+				"severity":    "WARNING",
+				"logName":     "projects/local-dev/logs/cloudsql.googleapis.com%2Fpostgres.log",
+				"textPayload": "LOG: duration: 1420.512 ms  statement: SELECT * FROM orders WHERE status = 'PENDING'",
+			},
+			{
+				"timestamp":   now.Add(-8 * time.Minute).Format(time.RFC3339),
+				"severity":    "INFO",
+				"logName":     "projects/local-dev/logs/cloudsql.googleapis.com%2Fpostgres.log",
+				"textPayload": "LOG: checkpoint complete: wrote 128 buffers (0.8%)",
+			},
+		},
+	})
 }
 
 func (s *Server) handleV1Projects(w http.ResponseWriter, r *http.Request) {
