@@ -8,6 +8,7 @@ import (
 
 	"github.com/aBITnav/csql/internal/gcp"
 	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/logs"
 )
 
 func TestEmulatorEndToEndWithRealSQLAdminClient(t *testing.T) {
@@ -85,5 +86,12 @@ func TestEmulatorEndToEndWithRealSQLAdminClient(t *testing.T) {
 	}
 	if _, err := client.GetInstance(ctx, cloneCN); err == nil {
 		t.Fatal("expected deleted clone to return 404")
+	}
+
+	// Verify Cloud Logging v2 offline endpoint (/v2/entries:list)
+	logCli := &logs.HTTPClient{Endpoint: srv.URL(), SkipAuth: true}
+	entries, _, err := logCli.List(ctx, logs.QueryOptions{ConnectionName: cn, Since: time.Hour})
+	if err != nil || len(entries) < 3 {
+		t.Fatalf("emulator logging entries:list failed: len=%d err=%v", len(entries), err)
 	}
 }

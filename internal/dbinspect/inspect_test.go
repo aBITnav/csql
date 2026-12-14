@@ -112,3 +112,31 @@ func TestExecuteQueryReadOnlyAndTruncation(t *testing.T) {
 		t.Fatalf("unexpected formatted rows: %+v", res.Rows)
 	}
 }
+
+func TestSQLServerDSNAndInspectorWiring(t *testing.T) {
+	dsn := BuildSQLServerDSN(OpenParams{
+		Engine:   instance.EngineSQLServer,
+		Host:     "127.0.0.1",
+		Port:     14330,
+		User:     "sqlserver",
+		Password: "secret",
+		Database: "analytics",
+	})
+	if !strings.HasPrefix(dsn, "sqlserver://sqlserver:secret@127.0.0.1:14330?") || !strings.Contains(dsn, "database=analytics") || !strings.Contains(dsn, "encrypt=disable") {
+		t.Fatalf("unexpected SQL Server DSN: %q", dsn)
+	}
+
+	db, err := sql.Open("csql_stub", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	insp := NewFromSQLDB(db, instance.EngineSQLServer, "analytics")
+	if _, ok := insp.(*mssqlInspector); !ok {
+		t.Fatalf("expected *mssqlInspector, got %T", insp)
+	}
+	res, err := insp.ExecuteQuery(context.Background(), "SELECT 1", QueryOptions{ReadOnly: true, MaxRows: 1})
+	if err != nil || res.RowCount != 1 {
+		t.Fatalf("SQL Server ExecuteQuery failed: %+v err=%v", res, err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/aBITnav/csql/internal/instance"
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/microsoft/go-mssqldb"
 )
 
 // Open opens a live *sql.DB connection through the local csql mTLS+IAM tunnel
@@ -73,8 +74,12 @@ func OpenRaw(ctx context.Context, p OpenParams) (*sql.DB, error) {
 		cfg.Timeout = 10 * time.Second
 		dsn = cfg.FormatDSN()
 
+	case instance.EngineSQLServer:
+		driverName = "sqlserver"
+		dsn = BuildSQLServerDSN(p)
+
 	default:
-		return nil, fmt.Errorf("internal DB inspection is currently supported for postgres and mysql (got %q)", p.Engine)
+		return nil, fmt.Errorf("internal DB inspection is supported for postgres, mysql, and sqlserver (got %q)", p.Engine)
 	}
 
 	db, err := sql.Open(driverName, dsn)

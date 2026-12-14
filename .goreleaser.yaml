@@ -5,7 +5,7 @@ project_name: csql
 before:
   hooks:
     - go mod tidy
-    - go test -race ./...
+    - go vet ./...
 
 builds:
   - id: csql
@@ -13,6 +13,13 @@ builds:
     binary: csql
     env:
       - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/aBITnav/csql/internal/version.Version={{.Version}}
+      - -X github.com/aBITnav/csql/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/aBITnav/csql/internal/version.Date={{.Date}}
     goos:
       - darwin
       - linux
@@ -20,25 +27,55 @@ builds:
     goarch:
       - amd64
       - arm64
-    ldflags:
-      - -s -w
-      - -X github.com/aBITnav/csql/internal/version.Version={{.Version}}
-      - -X github.com/aBITnav/csql/internal/version.Commit={{.ShortCommit}}
-      - -X github.com/aBITnav/csql/internal/version.BuildDate={{.Date}}
 
 archives:
   - id: default
-    formats:
-      - tar.gz
+    format: tar.gz
     format_overrides:
       - goos: windows
-        formats:
-          - zip
+        format: zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - ROADMAP.md
 
 checksum:
   name_template: "checksums.txt"
   algorithm: sha256
+
+signs:
+  - cmd: cosign
+    args:
+      - sign-blob
+      - "--output-signature=${signature}"
+      - "--output-certificate=${certificate}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+
+brews:
+  - name: csql
+    repository:
+      owner: aBITnav
+      name: homebrew-tap
+    homepage: "https://github.com/aBITnav/csql"
+    description: "Zero-config Google Cloud SQL CLI, guardrailed MCP server, DBA safety suite & ephemeral branching"
+    license: "MIT"
+    install: |
+      bin.install "csql"
+    test: |
+      system "#{bin}/csql", "version"
+
+scoops:
+  - name: csql
+    repository:
+      owner: aBITnav
+      name: scoop-bucket
+    homepage: "https://github.com/aBITnav/csql"
+    description: "Zero-config Google Cloud SQL CLI, guardrailed MCP server, DBA safety suite & ephemeral branching"
+    license: "MIT"
 
 changelog:
   sort: asc

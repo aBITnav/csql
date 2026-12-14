@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/aBITnav/csql/internal/dbinspect"
+	"github.com/aBITnav/csql/internal/explain"
 	"github.com/aBITnav/csql/internal/instance"
 	"github.com/aBITnav/csql/internal/redact"
+	"github.com/aBITnav/csql/internal/tui"
 	"github.com/aBITnav/csql/internal/tunnel"
 	"github.com/spf13/cobra"
 )
@@ -310,6 +312,7 @@ func newTopCmd(app *App) *cobra.Command {
 		limit       int
 		includeIdle bool
 		includeSlow bool
+		tuiMode     bool
 		watch       time.Duration
 	)
 
@@ -326,35 +329,78 @@ func newTopCmd(app *App) *cobra.Command {
 			}
 			defer cleanup()
 
-			renderOnce := func() error {
+			fetchSnap := func() (dbinspect.TopSnapshot, error) {
 				h, err := insp.Health(ctx)
 				if err != nil {
-					return err
+					return dbinspect.TopSnapshot{}, err
 				}
 				active, err := insp.ActiveQueries(ctx, limit, includeIdle)
 				if err != nil {
-					return err
+					return dbinspect.TopSnapshot{}, err
 				}
 				locks, err := insp.Locks(ctx)
 				if err != nil {
-					return err
+					return dbinspect.TopSnapshot{}, err
 				}
 				var slow []dbinspect.SlowQuery
 				var slowNote string
 				if includeSlow {
 					slow, slowNote, err = insp.SlowQueries(ctx, 10)
 					if err != nil {
-						return err
+						return dbinspect.TopSnapshot{}, err
 					}
 				}
-
-				snap := dbinspect.TopSnapshot{
+				return dbinspect.TopSnapshot{
 					Health:        h,
 					ActiveQueries: active,
 					Locks:         locks,
 					SlowQueries:   slow,
 					SlowNote:      slowNote,
+				}, nil
+			}
+
+			if tuiMode {
+				initial, err := fetchSnap()
+				if err != nil {
+					return err
 				}
+				model := tui.NewModel(res.ConnectionName.String(), initial)
+				var expFn func(context.Context, string) (explain.Report, error)
+				if app.Deps.ExplainFn != nil {
+					expFn = func(ectx context.Context, q string) (explain.Report, error) {
+						return app.Deps.ExplainFn(ectx, q, false)
+					}
+				}
+				cancelFn := func(cctx context.Context, pid string) error {
+					var cancelSQL string
+					switch initial.Health.Engine {
+					case instance.EngineMySQL:
+						cancelSQL = fmt.Sprintf("KILL QUERY %s", pid)
+					case instance.EngineSQLServer:
+						cancelSQL = fmt.Sprintf("KILL %s", pid)
+					default:
+						cancelSQL = fmt.Sprintf("SELECT pg_cancel_backend(%s)", pid)
+					}
+					_, err := insp.ExecuteQuery(cctx, cancelSQL, dbinspect.QueryOptions{ReadOnly: false, MaxRows: 1, Timeout: 5 * time.Second})
+					return err
+				}
+				interval := watch
+				if interval <= 0 {
+					interval = 3 * time.Second
+				}
+				return tui.Run(ctx, model, app.Deps.Stdin, app.Deps.Stdout, interval, tui.Actions{
+					Refresh: func(context.Context) (dbinspect.TopSnapshot, error) { return fetchSnap() },
+					Explain: expFn,
+					Cancel:  cancelFn,
+				})
+			}
+
+			renderOnce := func() error {
+				snap, err := fetchSnap()
+				if err != nil {
+					return err
+				}
+				h, active, locks, slow, slowNote := snap.Health, snap.ActiveQueries, snap.Locks, snap.SlowQueries, snap.SlowNote
 				if app.JSONOutput {
 					return app.Printer.PrintJSON(snap)
 				}
@@ -439,6 +485,7 @@ func newTopCmd(app *App) *cobra.Command {
 	f.IntVar(&limit, "limit", 20, "Maximum active queries to show")
 	f.BoolVar(&includeIdle, "idle", false, "Include idle sessions")
 	f.BoolVar(&includeSlow, "slow", true, "Include historical top slow query digests (pg_stat_statements / performance_schema)")
+	f.BoolVar(&tuiMode, "tui", false, "Launch interactive full-screen keyboard dashboard (tabs, EXPLAIN drill-down, safe cancel)")
 	f.DurationVarP(&watch, "watch", "w", 0, "Refresh interval (e.g. 2s)")
 	return cmd
 }

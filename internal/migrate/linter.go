@@ -179,7 +179,7 @@ func Lint(sqlContent string, opts Options) Report {
 			}
 
 			// LOCK006: ADD COLUMN NOT NULL without DEFAULT or with volatile DEFAULT
-			if reAddColNotNull.MatchString(s) && !reHasDefault.MatchString(s) {
+			if !reAddConstraint.MatchString(s) && reAddColNotNull.MatchString(s) && !reHasDefault.MatchString(s) {
 				add(Finding{
 					Rule:        "LOCK006",
 					Severity:    SeverityError,
