@@ -28,8 +28,15 @@ type InstanceInfo struct {
 	IAMAuthEnabled        bool            `json:"iamAuthEnabled"`
 	BackupsEnabled        bool            `json:"backupsEnabled"`
 	PITREnabled           bool            `json:"pitrEnabled"`
-	BackupRetentionCount  int64           `json:"backupRetentionCount,omitempty"`
-	TransactionLogDays    int64           `json:"transactionLogDays,omitempty"`
+	BackupRetentionCount  int64             `json:"backupRetentionCount,omitempty"`
+	TransactionLogDays    int64             `json:"transactionLogDays,omitempty"`
+	DiskSizeGB            int64             `json:"diskSizeGB,omitempty"`
+	DiskType              string            `json:"diskType,omitempty"`
+	DiskAutoResize        bool              `json:"diskAutoResize"`
+	CMEKKeyName           string            `json:"cmekKeyName,omitempty"`
+	ReplicaNames          []string          `json:"replicaNames,omitempty"`
+	MasterInstanceName    string            `json:"masterInstanceName,omitempty"`
+	MaintenanceWindow     string            `json:"maintenanceWindow,omitempty"`
 	DatabaseFlags         map[string]string `json:"databaseFlags,omitempty"`
 }
 
@@ -46,10 +53,22 @@ type BackupInfo struct {
 
 // OperationInfo represents a Cloud SQL long-running operation.
 type OperationInfo struct {
-	Name          string `json:"name"`
-	OperationType string `json:"operationType"`
-	Status        string `json:"status"` // PENDING, RUNNING, DONE
-	ErrorMessage  string `json:"errorMessage,omitempty"`
+	Name          string    `json:"name"`
+	OperationType string    `json:"operationType"`
+	Status        string    `json:"status"` // PENDING, RUNNING, DONE
+	InsertTime    time.Time `json:"insertTime,omitempty"`
+	StartTime     time.Time `json:"startTime,omitempty"`
+	EndTime       time.Time `json:"endTime,omitempty"`
+	User          string    `json:"user,omitempty"`
+	ErrorMessage  string    `json:"errorMessage,omitempty"`
+}
+
+// TokenInfo captures a short-lived GCP OAuth2 token for IAM DB authentication.
+type TokenInfo struct {
+	AccessToken string    `json:"accessToken"`
+	TokenType   string    `json:"tokenType"`
+	Expiry      time.Time `json:"expiry"`
+	Principal   string    `json:"principal,omitempty"`
 }
 
 // IdentityInfo captures the currently authenticated GCP caller principal.
@@ -68,7 +87,9 @@ type AdminClient interface {
 	ListInstances(ctx context.Context, project string) ([]InstanceInfo, error)
 	GetInstance(ctx context.Context, cn instance.ConnectionName) (InstanceInfo, error)
 	ListBackups(ctx context.Context, cn instance.ConnectionName, limit int64) ([]BackupInfo, error)
+	ListOperations(ctx context.Context, cn instance.ConnectionName, limit int64) ([]OperationInfo, error)
 	TriggerBackup(ctx context.Context, cn instance.ConnectionName, description string) (OperationInfo, error)
 	WaitOperation(ctx context.Context, project, opName string, pollInterval time.Duration) (OperationInfo, error)
 	DetectIdentity(ctx context.Context) (IdentityInfo, error)
+	AccessToken(ctx context.Context) (TokenInfo, error)
 }

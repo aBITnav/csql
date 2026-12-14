@@ -27,6 +27,12 @@ func (s *stubAdmin) GetInstance(context.Context, instance.ConnectionName) (gcp.I
 func (s *stubAdmin) ListBackups(context.Context, instance.ConnectionName, int64) ([]gcp.BackupInfo, error) {
 	return s.backups, nil
 }
+func (s *stubAdmin) ListOperations(context.Context, instance.ConnectionName, int64) ([]gcp.OperationInfo, error) {
+	return nil, nil
+}
+func (s *stubAdmin) AccessToken(context.Context) (gcp.TokenInfo, error) {
+	return gcp.TokenInfo{AccessToken: "tok", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
+}
 func (s *stubAdmin) TriggerBackup(context.Context, instance.ConnectionName, string) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{Name: "op-1", Status: "DONE"}, nil
 }

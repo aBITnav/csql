@@ -1,6 +1,6 @@
-# csql — Enterprise Zero-Config CLI for Google Cloud SQL
+# csql — Enterprise Zero-Config CLI & Observability Suite for Google Cloud SQL
 
-**Single-binary Go CLI embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN) for zero-config instance discovery, 1-command DB shells & desktop GUIs, 9-point connectivity diagnostics (`csql doctor`), and backup/PITR-verified CI migrations (`csql run --verify-backup`).**
+**Single-binary Go CLI embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN) — bringing AWS RDS & Azure Database developer-experience parity plus live internal DB observability, diagnostics, and backup/PITR-verified CI migrations to Google Cloud SQL.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -10,13 +10,14 @@
 
 ## Why `csql`?
 
-Connecting to **Google Cloud SQL** securely today requires juggling too many manual steps compared to AWS SSM / Azure CLI workflows:
-1. Downloading and managing background `cloud-sql-proxy` processes & port collisions on developer laptops.
-2. Manually looking up `project:region:instance` strings and formatting IAM database usernames (stripping `.gserviceaccount.com` for Postgres vs. `@domain` for MySQL).
-3. Debugging silent IAM, VPC/Private IP, PSC, or MySQL 8.4 / TLS connection failures with zero actionable error guidance.
-4. Wiring ephemeral `DATABASE_URL` tunnels for **Prisma, Alembic, Flyway, or Liquibase** migrations in GitHub Actions — and risking destructive schema changes without verifying that **Automated Backups & Point-in-Time Recovery (PITR)** are healthy.
+`csql` closes the daily developer-experience gaps between **AWS RDS / Azure Database tooling** and **Google Cloud SQL** in one zero-dependency binary:
 
-**`csql` eliminates all four** in a single, zero-dependency binary with Google's official `cloud.google.com/go/cloudsqlconn` embedded directly in-process.
+- **Zero Background Proxy Friction:** Embeds Google's official `cloud.google.com/go/cloudsqlconn` directly in-process (mTLS 1.3 + IAM AuthN, collision-free ephemeral ports, TCP half-close, graceful draining).
+- **AWS & Azure CLI Parity:** `csql token` (like `aws rds generate-db-auth-token`), `csql query` (one-shot SQL to Table/JSON/CSV with server-side `--read-only`), `csql proxy --replica` (round-robin failover read-replica routing + Prometheus `/metrics`), `csql ops` (RDS Events parity), and `csql emulator` (offline LocalStack-style Admin API emulator).
+- **Live Internal DB Observability:** `csql stat`, `csql top`, and `csql schema` connect directly through the encrypted tunnel (`pgx/v5` & `go-sql-driver/mysql`) to inspect **active queries, blocking lock chains, `pg_stat_statements` / `performance_schema` slow queries, cache hit ratio, connection headroom, replication lag, dead-tuple bloat, and unused indexes**.
+- **Pre-Migration Data Protection Guard:** `csql run --verify-backup` / `--take-backup` verifies Automated Backups, Point-in-Time Recovery (PITR), and RPO freshness before running Prisma/Alembic/Flyway migrations (exiting with code `2` if unsafe).
+
+> See **[ROADMAP.md](ROADMAP.md)** for the complete **Shipped Now vs. Roadmap (Client-Side vs. Upstream Cloud SQL API Dependencies)** matrix.
 
 ---
 
@@ -25,120 +26,90 @@ Connecting to **Google Cloud SQL** securely today requires juggling too many man
 ```mermaid
 flowchart LR
     Dev["Developer / GitHub Actions"] --> CLI["csql Binary (Go + Embedded cloud-sql-go-connector)"]
-    CLI -->|"ADC / WIF Auth"| Admin["Cloud SQL Admin API (Discovery, Doctor, Backup Guard)"]
+    CLI -->|"ADC / WIF Auth"| Admin["Cloud SQL Admin API (Discovery, Doctor, Ops, Backup Guard)"]
     CLI -->|"mTLS 1.3 + IAM AuthN"| Tunnel["Ephemeral 127.0.0.1:PORT Loopback Tunnel"]
+    Tunnel --> Inspect["csql stat / top / schema / query (pgx & mysql)"]
     Tunnel --> Shell["psql / pgcli / mysql / mycli / sqlcmd"]
     Tunnel --> GUI["TablePlus / DBeaver / DataGrip / VS Code"]
     Tunnel --> Run["csql run -- prisma / alembic / flyway / app"]
-    Tunnel --> Health["/healthz · /readyz · /stats (K8s Sidecar Mode)"]
-    Tunnel --> CloudSQL["Cloud SQL (PostgreSQL · MySQL · SQL Server)"]
+    Tunnel --> Sidecar["/healthz · /readyz · /stats · /metrics (Prometheus)"]
+    Tunnel --> CloudSQL["Cloud SQL (Primary + Read Replicas)"]
 ```
 
 ---
 
-## Key Capabilities
+## Command Reference (16 Commands)
 
-| Command | What It Does |
+### Connectivity, Shells & Proxying
+| Command | Purpose |
 | :--- | :--- |
-| **`csql ls`** | Lists all Cloud SQL instances across a project with engine, state, Public/Private/PSC endpoints, IAM flag, and Backup/PITR status (`--json`, `--engine`). |
-| **`csql connect`** | Opens a collision-free ephemeral mTLS+IAM tunnel, auto-formats your IAM DB username, and drops you straight into `psql`, `pgcli`, `mysql`, `mycli`, or `sqlcmd` (interactive picker when `-i` is omitted). |
-| **`csql run -- <cmd>`** | Injects `DATABASE_URL`, `PG*`, and `MYSQL_*` into any migration or dev command, forwards signals, propagates the exact child exit code, and tears down cleanly. Supports **`--verify-backup`** (fails fast with exit code `2` if backups/PITR/RPO are unhealthy) and **`--take-backup`** (triggers & waits for an on-demand snapshot before migrating!). |
-| **`csql doctor`** | Runs a **9-point diagnostic suite** (ADC token validity, instance state, `cloudsql.iam_authentication` flag + derived IAM user, Public/Private/PSC IP reachability, TLS posture, Backup/PITR RPO health, engine advisories like MySQL 8.4 `caching_sha2_password`, local DB binaries, and a live mTLS port-3307 dial latency probe) with exact copy-paste `gcloud` fixes. |
+| **`csql ls`** | Discover Cloud SQL instances with engine, state, Public/Private/PSC endpoints, IAM flag, and Backup/PITR status (`--json`, `--engine`). |
+| **`csql inspect`** | Deep topology & security view: Primary/Replicas, HA, CMEK KMS key, storage auto-resize, SSL mode, maintenance window, and DB flags. |
+| **`csql connect`** | Opens an ephemeral mTLS+IAM tunnel, derives the exact PG/MySQL IAM username, and launches `psql`, `pgcli`, `mysql`, `mycli`, or `sqlcmd`. |
 | **`csql gui <tool>`** | Launches **TablePlus**, **DBeaver**, **DataGrip**, or **VS Code** pre-wired to an active ephemeral tunnel. |
-| **`csql proxy`** | Production local or Kubernetes sidecar proxy with graceful connection draining (`--drain-timeout`), TCP half-close support, and HTTP **`/healthz`**, **`/readyz`**, and **`/stats`** endpoints (`--health-addr :9090`). |
-| **`csql backup`** | `status` (policy gate), `list` (recent runs), and `create` (trigger + wait for on-demand snapshot). |
-| **`csql init`** | Scaffolds `.csql.yaml` multi-environment profiles (`dev`, `staging`, `prod`) with `protected: true` confirmation guards. |
+| **`csql proxy`** | Managed local or K8s sidecar proxy with `--replica` round-robin failover read pool, graceful drain, and HTTP `/healthz`, `/readyz`, `/stats`, **`/metrics` (Prometheus)**. |
+| **`csql token`** | Mints a short-lived Cloud SQL IAM OAuth2 token + derived IAM DB username (`export PGPASSWORD=$(csql token --raw)`). |
+
+### Live Internal DB Observability & Ad-Hoc SQL
+| Command | Purpose |
+| :--- | :--- |
+| **`csql stat`** | Live internal DB health (`--watch 2s`): connections (`% of max`), active/idle/idle-in-tx, buffer cache hit ratio, DB size, lock waiters, and replication lag. |
+| **`csql top`** | Live activity monitor (`--watch 2s`): running queries, **lock contention / blocking chains**, and **top slow query digests** (`pg_stat_statements` / `performance_schema`). |
+| **`csql schema`** | Table sizes, live rows, **dead-tuple bloat ratios**, index sizes, and **unused indexes (`0 scans`)**. |
+| **`csql query`** | One-shot SQL runner (`--format table\|json\|csv`, `--file`, stdin) with server-side **`--read-only`** transactions (default on `protected` profiles) and `--timeout`. |
+
+### Diagnostics, Data Protection, Operations & Offline Testing
+| Command | Purpose |
+| :--- | :--- |
+| **`csql doctor`** | 9-point connectivity, IAM flag, VPC/Private IP/PSC, TLS, Backup/PITR, MySQL 8.4/PG advisories, local CLI, and live mTLS port-3307 dial latency diagnostics with copy-paste `gcloud` fixes. |
+| **`csql run -- <cmd>`** | Injects `DATABASE_URL` + `PG*`/`MYSQL*` into any migration or app command with `--verify-backup` (exit code `2` on unsafe RPO/PITR) and `--take-backup`. |
+| **`csql backup`** | `status` (RPO/PITR policy gate), `list` (recent runs), and `create` (trigger & wait for on-demand snapshot). |
+| **`csql ops`** | Lists recent Cloud SQL Admin operations (failovers, backups, maintenance, patches) with duration and initiator. |
+| **`csql emulator`** | Offline in-memory Cloud SQL Admin API v1 emulator (`CSQL_ADMIN_ENDPOINT`) for zero-GCP local testing & CI. |
+| **`csql init`** | Scaffolds `.csql.yaml` multi-environment profiles (`dev`, `staging`, `prod` with `protected: true` guards). |
 
 ---
 
-## Installation
+## Installation & Quick Start
 
-### From Source (Go 1.25+)
 ```bash
+# Install from source (Go 1.25+)
 go install github.com/aBITnav/csql/cmd/csql@latest
-```
 
-### Build Locally
-```bash
+# Or clone and build locally
 git clone https://github.com/aBITnav/csql.git
-cd csql
-make build
-./bin/csql version
+cd csql && make build
 ```
 
-### Docker (Distroless Non-Root Sidecar / CI Image)
+### Common Workflows
 ```bash
-docker build -t csql:latest .
-docker run --rm csql:latest --help
-```
+# 1. Diagnose connectivity, IAM & backup readiness in 2 seconds
+csql doctor -i my-proj:us-central1:prod-pg --iam
 
----
+# 2. Check internal DB health, blocking locks & slow queries live
+csql stat -i my-proj:us-central1:prod-pg --watch 3s
+csql top  -i my-proj:us-central1:prod-pg --slow
+csql schema -i my-proj:us-central1:prod-pg
 
-## Quick Start
+# 3. Run read-only SQL directly to CSV / JSON
+csql query -i my-proj:us-central1:prod-pg --read-only --format csv "SELECT id, status FROM orders LIMIT 50"
 
-### 1. Authenticate with GCP Application Default Credentials
-```bash
-gcloud auth application-default login
-```
+# 4. Run a backup-verified Prisma/Alembic migration
+csql run -i my-proj:us-central1:prod-pg -d app --iam --verify-backup -- npx prisma migrate deploy
 
-### 2. Discover Your Instances
-```bash
-csql ls -P my-gcp-project
-```
+# 5. Sidecar proxy with Prometheus /metrics and round-robin read-replica routing
+csql proxy -i my-proj:us-central1:prod-pg \
+  --replica my-proj:us-central1:prod-pg-read-1 \
+  --replica my-proj:us-central1:prod-pg-read-2 \
+  --port 5432 --replica-port 5433 --health-addr :9090 --iam
 
-### 3. Diagnose Connectivity Before Debugging Blindly
-```bash
-csql doctor -i my-gcp-project:us-central1:prod-pg --iam
-```
-
-### 4. Connect Directly with Zero Proxy Setup
-```bash
-# Auto-opens ephemeral mTLS+IAM tunnel & launches psql with formatted IAM username
-csql connect -i my-gcp-project:us-central1:prod-pg -d orders --iam
-```
-
-### 5. Run Backup-Verified Schema Migrations (Local or CI)
-```bash
-# Aborts with exit code 2 if automated backups, PITR, or 24h RPO freshness fail!
-csql run -i my-gcp-project:us-central1:prod-pg -d orders --iam --verify-backup -- \
-  npx prisma migrate deploy
-
-# Or trigger an on-demand pre-migration snapshot first and wait until DONE:
-csql run -p prod --take-backup -- alembic upgrade head
-```
-
-### 6. Multi-Environment `.csql.yaml` Profiles
-Run `csql init` to scaffold `.csql.yaml` (auto-discovered from any subdirectory; supports `${ENV_VAR}` expansion):
-
-```yaml
-version: 1
-default_project: my-gcp-project
-default_profile: dev
-
-profiles:
-  dev:
-    instance: "my-gcp-project:us-central1:dev-pg"
-    database: "app"
-    iam_auth: true
-    ip_type: "auto"
-
-  prod:
-    instance: "my-gcp-project:us-central1:prod-pg"
-    database: "app"
-    iam_auth: true
-    ip_type: "private"
-    protected: true # requires typing "prod" or passing --yes
-    backup_policy:
-      require_automated_backups: true
-      require_pitr: true
-      max_backup_age: "12h"
+# 6. Test offline with zero GCP credentials
+csql emulator --bind 127.0.0.1:8099 --project-id local-dev
 ```
 
 ---
 
 ## Reusable GitHub Action (`action.yml`)
-
-Run secure, backup-verified migrations from GitHub Actions using Workload Identity Federation — zero static JSON keys, zero manual proxy containers:
 
 ```yaml
 - uses: google-github-actions/auth@v2
@@ -146,7 +117,7 @@ Run secure, backup-verified migrations from GitHub Actions using Workload Identi
     workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
     service_account: ${{ secrets.MIGRATOR_SA }}
 
-- name: Run backup-verified Prisma migration
+- name: Run backup-verified migration
   uses: aBITnav/csql@main
   with:
     instance: my-gcp-project:us-central1:prod-pg
@@ -164,24 +135,20 @@ Run secure, backup-verified migrations from GitHub Actions using Workload Identi
 | Code | Meaning |
 | :-: | :--- |
 | `0` | Success |
-| `1` | Generic CLI, configuration, or runtime error |
+| `1` | Generic CLI, config, or runtime error |
 | `2` | Pre-migration Data Protection / Backup Guard failed (`--verify-backup` or `csql backup status`) |
 | `3` | `csql doctor` reported one or more `FAIL` checks |
 | `N` | Exact exit code propagated from child process in `csql run` / `csql connect` |
 
 ---
 
-## Development & Testing
-
-Every internal package uses clean dependency injection (`AdminClient`, `tunnel.DialFunc`) so the entire codebase runs deterministically under Go's race detector with zero cloud flakiness:
+## Development & Verification
 
 ```bash
 make vet
 make test-race
 make cover
 ```
-
----
 
 ## Companion Projects in the Cloud SQL Open-Source DevKit
 
