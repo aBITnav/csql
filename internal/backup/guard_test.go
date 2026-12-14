@@ -81,6 +81,12 @@ func (f *fakeBackupAdmin) GetInstance(context.Context, instance.ConnectionName) 
 func (f *fakeBackupAdmin) ListBackups(context.Context, instance.ConnectionName, int64) ([]gcp.BackupInfo, error) {
 	return f.backups, nil
 }
+func (f *fakeBackupAdmin) ListOperations(context.Context, instance.ConnectionName, int64) ([]gcp.OperationInfo, error) {
+	return nil, nil
+}
+func (f *fakeBackupAdmin) AccessToken(context.Context) (gcp.TokenInfo, error) {
+	return gcp.TokenInfo{AccessToken: "tok", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
+}
 func (f *fakeBackupAdmin) TriggerBackup(_ context.Context, _ instance.ConnectionName, desc string) (gcp.OperationInfo, error) {
 	f.triggered = true
 	f.backups = append(f.backups, gcp.BackupInfo{

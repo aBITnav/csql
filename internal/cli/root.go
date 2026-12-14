@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aBITnav/csql/internal/config"
+	"github.com/aBITnav/csql/internal/dbinspect"
 	"github.com/aBITnav/csql/internal/gcp"
 	"github.com/aBITnav/csql/internal/instance"
 	"github.com/aBITnav/csql/internal/tunnel"
@@ -32,13 +35,14 @@ func (e *ExitError) Error() string {
 
 func (e *ExitError) Unwrap() error { return e.Err }
 
-// Deps allows injecting mock GCP clients, dialers, and I/O streams in tests.
+// Deps allows injecting mock GCP clients, DB inspectors, dialers, and I/O streams in tests.
 type Deps struct {
-	AdminFactory func(ctx context.Context) (gcp.AdminClient, error)
-	DialOverride tunnel.DialFunc
-	Stdin        io.Reader
-	Stdout       io.Writer
-	Stderr       io.Writer
+	AdminFactory     func(ctx context.Context) (gcp.AdminClient, error)
+	InspectorFactory func(ctx context.Context, p dbinspect.OpenParams) (dbinspect.Inspector, error)
+	DialOverride     tunnel.DialFunc
+	Stdin            io.Reader
+	Stdout           io.Writer
+	Stderr           io.Writer
 }
 
 // App holds shared root flags, loaded config, logger, and dependency factories.
@@ -73,7 +77,12 @@ func NewRootCmd(deps Deps) *cobra.Command {
 	}
 	if deps.AdminFactory == nil {
 		deps.AdminFactory = func(ctx context.Context) (gcp.AdminClient, error) {
-			return gcp.NewSQLAdminClient(ctx, gcp.ClientOptions{})
+			opts := gcp.ClientOptions{}
+			if ep := strings.TrimSpace(os.Getenv("CSQL_ADMIN_ENDPOINT")); ep != "" {
+				opts.Endpoint = ep
+				opts.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+			}
+			return gcp.NewSQLAdminClient(ctx, opts)
 		}
 	}
 
@@ -89,11 +98,16 @@ manage background proxy binaries, port collisions, or manual connection strings:
 
   • csql ls              Discover Cloud SQL instances, IPs, IAM flags, and backup/PITR posture
   • csql connect         1-command ephemeral tunnel + interactive psql/mysql/pgcli/mycli shell
+  • csql query           One-shot SQL runner (table/json/csv) with server-side --read-only guard
+  • csql stat / top      Live internal DB health, active queries, lock chains & slow query digests
+  • csql schema          Table sizes, dead-tuple bloat ratios & unused index audit
   • csql run -- <cmd>    Inject DATABASE_URL for migrations/apps with optional --verify-backup guard
   • csql doctor          9-point connectivity, IAM, network, TLS & live mTLS dial diagnostics
+  • csql token           Mint short-lived Cloud SQL IAM OAuth2 token (aws rds generate-db-auth-token parity)
   • csql gui <tool>      Launch TablePlus, DBeaver, DataGrip, or VS Code against a live tunnel
-  • csql proxy           Production local/sidecar TCP proxy with /healthz, /readyz & /stats
-  • csql backup          Inspect backup & PITR health or trigger on-demand snapshots`,
+  • csql proxy           Production local/sidecar TCP proxy with /healthz, /readyz, /metrics & read replicas
+  • csql backup / ops    Inspect backup/PITR health, trigger snapshots, and view Admin operations log
+  • csql emulator        Offline local Cloud SQL Admin API emulator for zero-GCP CI testing`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -134,12 +148,20 @@ manage background proxy binaries, port collisions, or manual connection strings:
 
 	root.AddCommand(
 		newLsCmd(app),
+		newInspectCmd(app),
 		newConnectCmd(app),
+		newQueryCmd(app),
+		newStatCmd(app),
+		newTopCmd(app),
+		newSchemaCmd(app),
 		newProxyCmd(app),
 		newRunCmd(app),
 		newDoctorCmd(app),
+		newTokenCmd(app),
 		newGUICmd(app),
 		newBackupCmd(app),
+		newOpsCmd(app),
+		newEmulatorCmd(app),
 		newInitCmd(app),
 		newVersionCmd(app),
 	)

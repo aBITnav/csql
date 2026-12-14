@@ -28,6 +28,12 @@ func (m *mockDoctorAdmin) GetInstance(context.Context, instance.ConnectionName) 
 func (m *mockDoctorAdmin) ListBackups(context.Context, instance.ConnectionName, int64) ([]gcp.BackupInfo, error) {
 	return m.backups, nil
 }
+func (m *mockDoctorAdmin) ListOperations(context.Context, instance.ConnectionName, int64) ([]gcp.OperationInfo, error) {
+	return nil, nil
+}
+func (m *mockDoctorAdmin) AccessToken(context.Context) (gcp.TokenInfo, error) {
+	return gcp.TokenInfo{AccessToken: "tok", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
+}
 func (m *mockDoctorAdmin) TriggerBackup(context.Context, instance.ConnectionName, string) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{}, nil
 }

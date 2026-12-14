@@ -136,6 +136,48 @@ func (c *SQLAdminClient) ListBackups(ctx context.Context, cn instance.Connection
 	return out, nil
 }
 
+// ListOperations returns recent Cloud SQL Admin operations (backups, failovers, patches, maintenance).
+func (c *SQLAdminClient) ListOperations(ctx context.Context, cn instance.ConnectionName, limit int64) ([]OperationInfo, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	resp, err := c.svc.Operations.List(cn.Project).Instance(cn.Instance).MaxResults(limit).Context(ctx).Do()
+	if err != nil {
+		return nil, fmt.Errorf("listing operations for %s: %w", cn.String(), err)
+	}
+	out := make([]OperationInfo, 0, len(resp.Items))
+	for _, op := range resp.Items {
+		if op == nil {
+			continue
+		}
+		out = append(out, mapOperation(op))
+	}
+	return out, nil
+}
+
+// AccessToken retrieves a fresh short-lived OAuth2 access token usable as an IAM DB password
+// (equivalent to `aws rds generate-db-auth-token` / `az account get-access-token`).
+func (c *SQLAdminClient) AccessToken(ctx context.Context) (TokenInfo, error) {
+	creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/sqlservice.login")
+	if err != nil {
+		return TokenInfo{}, fmt.Errorf("finding ADC credentials for sqlservice.login: %w", err)
+	}
+	tok, err := creds.TokenSource.Token()
+	if err != nil {
+		return TokenInfo{}, fmt.Errorf("minting Cloud SQL IAM login token: %w", err)
+	}
+	principal := ""
+	if ident, idErr := c.DetectIdentity(ctx); idErr == nil {
+		principal = ident.Principal
+	}
+	return TokenInfo{
+		AccessToken: tok.AccessToken,
+		TokenType:   tok.TokenType,
+		Expiry:      tok.Expiry,
+		Principal:   principal,
+	}, nil
+}
+
 // TriggerBackup initiates an on-demand backup run via the Cloud SQL Admin API.
 func (c *SQLAdminClient) TriggerBackup(ctx context.Context, cn instance.ConnectionName, description string) (OperationInfo, error) {
 	if strings.TrimSpace(description) == "" {
@@ -302,11 +344,16 @@ func mapDatabaseInstance(item *sqladmin.DatabaseInstance) InstanceInfo {
 		Project:         item.Project,
 		Region:          item.Region,
 		Name:            item.Name,
-		DatabaseVersion: item.DatabaseVersion,
-		Engine:          instance.NormalizeEngine(item.DatabaseVersion),
-		State:           item.State,
-		PSCDnsName:      item.DnsName,
-		DatabaseFlags:   make(map[string]string),
+		DatabaseVersion:    item.DatabaseVersion,
+		Engine:             instance.NormalizeEngine(item.DatabaseVersion),
+		State:              item.State,
+		PSCDnsName:         item.DnsName,
+		ReplicaNames:       item.ReplicaNames,
+		MasterInstanceName: item.MasterInstanceName,
+		DatabaseFlags:      make(map[string]string),
+	}
+	if item.DiskEncryptionConfiguration != nil {
+		info.CMEKKeyName = item.DiskEncryptionConfiguration.KmsKeyName
 	}
 
 	for _, ip := range item.IpAddresses {
@@ -325,6 +372,19 @@ func mapDatabaseInstance(item *sqladmin.DatabaseInstance) InstanceInfo {
 		info.Tier = item.Settings.Tier
 		info.Edition = item.Settings.Edition
 		info.AvailabilityType = item.Settings.AvailabilityType
+		info.DiskSizeGB = item.Settings.DataDiskSizeGb
+		info.DiskType = item.Settings.DataDiskType
+		if item.Settings.StorageAutoResize != nil {
+			info.DiskAutoResize = *item.Settings.StorageAutoResize
+		}
+		if mw := item.Settings.MaintenanceWindow; mw != nil && mw.Day > 0 {
+			days := []string{"", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+			dayStr := fmt.Sprintf("Day%d", mw.Day)
+			if mw.Day >= 1 && mw.Day <= 7 {
+				dayStr = days[mw.Day]
+			}
+			info.MaintenanceWindow = fmt.Sprintf("%s %02d:00 UTC (%s)", dayStr, mw.Hour, mw.UpdateTrack)
+		}
 
 		if item.Settings.IpConfiguration != nil {
 			info.RequireSSL = item.Settings.IpConfiguration.RequireSsl
@@ -367,6 +427,16 @@ func mapOperation(op *sqladmin.Operation) OperationInfo {
 		Name:          op.Name,
 		OperationType: op.OperationType,
 		Status:        op.Status,
+		User:          op.User,
+	}
+	if t, err := time.Parse(time.RFC3339, op.InsertTime); err == nil {
+		info.InsertTime = t
+	}
+	if t, err := time.Parse(time.RFC3339, op.StartTime); err == nil {
+		info.StartTime = t
+	}
+	if t, err := time.Parse(time.RFC3339, op.EndTime); err == nil {
+		info.EndTime = t
 	}
 	if op.Error != nil && len(op.Error.Errors) > 0 {
 		msgs := make([]string, 0, len(op.Error.Errors))

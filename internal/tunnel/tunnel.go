@@ -72,6 +72,29 @@ type Server struct {
 	closed   bool
 }
 
+// NewRoundRobinDialer wraps multiple replica DialFuncs into a round-robin load-balanced
+// dialer that automatically fails over to the next healthy replica on dial error.
+func NewRoundRobinDialer(dialers ...DialFunc) (DialFunc, error) {
+	if len(dialers) == 0 {
+		return nil, errors.New("at least one replica dialer is required")
+	}
+	var counter atomic.Uint64
+	return func(ctx context.Context) (net.Conn, error) {
+		n := uint64(len(dialers))
+		start := counter.Add(1) - 1
+		var errs []error
+		for i := uint64(0); i < n; i++ {
+			idx := (start + i) % n
+			conn, err := dialers[idx](ctx)
+			if err == nil {
+				return conn, nil
+			}
+			errs = append(errs, fmt.Errorf("replica[%d]: %w", idx, err))
+		}
+		return nil, fmt.Errorf("all %d read replicas failed dial: %w", len(dialers), errors.Join(errs...))
+	}, nil
+}
+
 // Start initializes the Cloud SQL connector dialer, binds the local TCP socket,
 // optionally starts the HTTP health probe server, and begins accepting connections.
 func Start(ctx context.Context, opts Options) (*Server, error) {
@@ -368,6 +391,21 @@ func (s *Server) startHealthServer(addr string) error {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(s.Stats())
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		st := s.Stats()
+		readyVal := 0
+		if st.Ready {
+			readyVal = 1
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "# HELP csql_tunnel_ready Whether the Cloud SQL tunnel is ready (1 or 0).\n# TYPE csql_tunnel_ready gauge\ncsql_tunnel_ready{instance=%q} %d\n", st.ConnectionName, readyVal)
+		fmt.Fprintf(w, "# HELP csql_tunnel_active_connections Currently open TCP connections.\n# TYPE csql_tunnel_active_connections gauge\ncsql_tunnel_active_connections{instance=%q} %d\n", st.ConnectionName, st.ActiveConnections)
+		fmt.Fprintf(w, "# HELP csql_tunnel_connections_total Total accepted TCP connections.\n# TYPE csql_tunnel_connections_total counter\ncsql_tunnel_connections_total{instance=%q} %d\n", st.ConnectionName, st.TotalConnections)
+		fmt.Fprintf(w, "# HELP csql_tunnel_dial_failures_total Total failed upstream Cloud SQL dials.\n# TYPE csql_tunnel_dial_failures_total counter\ncsql_tunnel_dial_failures_total{instance=%q} %d\n", st.ConnectionName, st.FailedDials)
+		fmt.Fprintf(w, "# HELP csql_tunnel_bytes_in_total Total bytes forwarded from client to Cloud SQL.\n# TYPE csql_tunnel_bytes_in_total counter\ncsql_tunnel_bytes_in_total{instance=%q} %d\n", st.ConnectionName, st.BytesIn)
+		fmt.Fprintf(w, "# HELP csql_tunnel_bytes_out_total Total bytes forwarded from Cloud SQL to client.\n# TYPE csql_tunnel_bytes_out_total counter\ncsql_tunnel_bytes_out_total{instance=%q} %d\n", st.ConnectionName, st.BytesOut)
 	})
 
 	ln, err := net.Listen("tcp", addr)

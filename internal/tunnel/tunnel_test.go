@@ -154,3 +154,66 @@ func TestTunnelTracksFailedDials(t *testing.T) {
 		t.Fatalf("expected FailedDials >= 1, got %+v", srv.Stats())
 	}
 }
+
+func TestPrometheusMetricsAndRoundRobinFailover(t *testing.T) {
+	// Test Prometheus /metrics exposition format
+	hLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthAddr := hLn.Addr().String()
+	_ = hLn.Close()
+
+	cn, _ := instance.ParseConnectionName("my-proj:us-central1:prod-pg")
+	srv, err := Start(context.Background(), Options{
+		ConnectionName: cn,
+		HealthAddr:     healthAddr,
+		DialOverride: func(ctx context.Context) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	resp, err := http.Get("http://" + healthAddr + "/metrics")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected HTTP 200 on /metrics, got err=%v resp=%v", err, resp)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Contains(body, []byte("csql_tunnel_ready{instance=\"my-proj:us-central1:prod-pg\"} 1")) {
+		t.Fatalf("unexpected Prometheus metrics output:\n%s", string(body))
+	}
+
+	// Test NewRoundRobinDialer fails over cleanly when replica 0 is down
+	var hits1, hits2 int
+	rr, err := NewRoundRobinDialer(
+		func(ctx context.Context) (net.Conn, error) {
+			hits1++
+			return nil, errors.New("replica-0 down")
+		},
+		func(ctx context.Context) (net.Conn, error) {
+			hits2++
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		c, err := rr(context.Background())
+		if err != nil {
+			t.Fatalf("expected round-robin failover to succeed, got %v", err)
+		}
+		_ = c.Close()
+	}
+	if hits1 == 0 || hits2 != 4 {
+		t.Fatalf("expected replica-1 to serve all 4 dials after failover (hits1=%d hits2=%d)", hits1, hits2)
+	}
+}

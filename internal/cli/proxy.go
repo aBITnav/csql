@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"cloud.google.com/go/cloudsqlconn"
 	"github.com/aBITnav/csql/internal/instance"
 	"github.com/aBITnav/csql/internal/tunnel"
 	"github.com/spf13/cobra"
@@ -14,8 +18,10 @@ import (
 func newProxyCmd(app *App) *cobra.Command {
 	var (
 		instFlag     string
+		replicas     []string
 		bindAddr     string
 		portFlag     int
+		replicaPort  int
 		ipTypeFlag   string
 		iamFlag      bool
 		lazyFlag     bool
@@ -25,7 +31,7 @@ func newProxyCmd(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "proxy",
-		Short: "Run a managed local or Kubernetes sidecar mTLS+IAM tunnel with /healthz & /readyz probes",
+		Short: "Run a managed local/sidecar mTLS+IAM tunnel with /healthz, /readyz, /metrics & read-replica routing",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -60,9 +66,80 @@ func newProxyCmd(app *App) *cobra.Command {
 				return err
 			}
 
+			// Optional read-replica round-robin listener (closes AWS Advanced Wrapper / RDS Proxy read-routing gap).
+			var replicaSrv *tunnel.Server
+			var replicaDialer *cloudsqlconn.Dialer
+			if len(replicas) > 0 {
+				var dialers []tunnel.DialFunc
+				if app.Deps.DialOverride != nil {
+					for range replicas {
+						dialers = append(dialers, app.Deps.DialOverride)
+					}
+				} else {
+					var dOpts []cloudsqlconn.Option
+					if res.IAMAuth {
+						dOpts = append(dOpts, cloudsqlconn.WithIAMAuthN())
+					}
+					if res.LazyRefresh {
+						dOpts = append(dOpts, cloudsqlconn.WithLazyRefresh())
+					}
+					d, dErr := cloudsqlconn.NewDialer(ctx, dOpts...)
+					if dErr != nil {
+						_ = srv.Close()
+						return fmt.Errorf("initializing read-replica dialer: %w", dErr)
+					}
+					replicaDialer = d
+					var callOpts []cloudsqlconn.DialOption
+					switch res.IPType {
+					case instance.IPTypePublic:
+						callOpts = append(callOpts, cloudsqlconn.WithPublicIP())
+					case instance.IPTypePrivate:
+						callOpts = append(callOpts, cloudsqlconn.WithPrivateIP())
+					case instance.IPTypePSC:
+						callOpts = append(callOpts, cloudsqlconn.WithPSC())
+					}
+					for _, rawRep := range replicas {
+						rcn, pErr := instance.ParseConnectionName(rawRep)
+						if pErr != nil {
+							_ = srv.Close()
+							_ = d.Close()
+							return fmt.Errorf("invalid --replica %q: %w", rawRep, pErr)
+						}
+						target := rcn.String()
+						dialers = append(dialers, func(dialCtx context.Context) (net.Conn, error) {
+							return d.Dial(dialCtx, target, callOpts...)
+						})
+					}
+				}
+
+				rrDial, rrErr := tunnel.NewRoundRobinDialer(dialers...)
+				if rrErr != nil {
+					_ = srv.Close()
+					if replicaDialer != nil {
+						_ = replicaDialer.Close()
+					}
+					return rrErr
+				}
+				replicaSrv, err = tunnel.Start(ctx, tunnel.Options{
+					ConnectionName: res.ConnectionName,
+					BindAddr:       bindAddr,
+					Port:           replicaPort,
+					DrainTimeout:   drainTimeout,
+					Logger:         app.Logger,
+					DialOverride:   rrDial,
+				})
+				if err != nil {
+					_ = srv.Close()
+					if replicaDialer != nil {
+						_ = replicaDialer.Close()
+					}
+					return err
+				}
+			}
+
 			dbURL := instance.BuildDatabaseURL(instance.EnginePostgres, srv.Host(), srv.Port(), res.User, "", res.Database)
 			if app.JSONOutput {
-				_ = app.Printer.PrintJSON(map[string]any{
+				payload := map[string]any{
 					"status":         "listening",
 					"instance":       res.ConnectionName.String(),
 					"listenAddr":     srv.Addr(),
@@ -70,30 +147,47 @@ func newProxyCmd(app *App) *cobra.Command {
 					"iamAuth":        res.IAMAuth,
 					"ipType":         res.IPType,
 					"exampleConnURI": dbURL,
-				})
+				}
+				if replicaSrv != nil {
+					payload["replicaListenAddr"] = replicaSrv.Addr()
+					payload["replicas"] = replicas
+				}
+				_ = app.Printer.PrintJSON(payload)
 			} else {
-				fmt.Fprintf(app.Deps.Stdout, "%s Cloud SQL proxy listening on %s -> %s (iam=%v, ip=%s)\n",
+				fmt.Fprintf(app.Deps.Stdout, "%s Primary proxy listening on %s -> %s (iam=%v, ip=%s)\n",
 					app.Printer.Badge("OK"), app.Printer.Bold(srv.Addr()), res.ConnectionName.String(), res.IAMAuth, res.IPType)
+				if replicaSrv != nil {
+					fmt.Fprintf(app.Deps.Stdout, "     Read-Replica pool on  %s -> [%s] (round-robin + failover)\n",
+						app.Printer.Bold(replicaSrv.Addr()), strings.Join(replicas, ", "))
+				}
 				if healthAddr != "" {
-					fmt.Fprintf(app.Deps.Stdout, "     Health probes: http://%s/healthz  /readyz  /stats\n", healthAddr)
+					fmt.Fprintf(app.Deps.Stdout, "     Health & Prometheus:  http://%s/healthz  /readyz  /stats  /metrics\n", healthAddr)
 				}
 				fmt.Fprintf(app.Deps.Stdout, "     Press Ctrl+C to drain and shut down gracefully.\n")
 			}
 
 			<-ctx.Done()
 			fmt.Fprintf(app.Deps.Stderr, "\nDraining active connections (timeout %s)...\n", drainTimeout)
+			if replicaSrv != nil {
+				_ = replicaSrv.Close()
+			}
+			if replicaDialer != nil {
+				_ = replicaDialer.Close()
+			}
 			return srv.Close()
 		},
 	}
 
 	f := cmd.Flags()
-	f.StringVarP(&instFlag, "instance", "i", "", "Cloud SQL connection name (project:region:instance)")
+	f.StringVarP(&instFlag, "instance", "i", "", "Primary Cloud SQL connection name (project:region:instance)")
+	f.StringSliceVar(&replicas, "replica", nil, "Optional read-replica connection name(s) for round-robin failover read routing")
 	f.StringVar(&bindAddr, "bind", "127.0.0.1", "Local listen IP address")
-	f.IntVar(&portFlag, "port", 0, "Local listen TCP port (0 = auto-select free port)")
+	f.IntVar(&portFlag, "port", 0, "Primary local listen TCP port (0 = auto-select free port)")
+	f.IntVar(&replicaPort, "replica-port", 0, "Read-replica pool local TCP port (0 = auto-select free port)")
 	f.StringVar(&ipTypeFlag, "ip-type", "", "IP routing mode: auto, public, private, psc")
 	f.BoolVar(&iamFlag, "iam", false, "Enable Cloud SQL IAM Database Authentication")
 	f.BoolVar(&lazyFlag, "lazy-refresh", false, "Use lazy certificate refresh (ideal for Cloud Run / serverless)")
-	f.StringVar(&healthAddr, "health-addr", "", "Optional HTTP probe bind address (e.g. :9090 for /healthz, /readyz, /stats)")
+	f.StringVar(&healthAddr, "health-addr", "", "Optional HTTP probe bind address (e.g. :9090 for /healthz, /readyz, /stats, /metrics)")
 	f.DurationVar(&drainTimeout, "drain-timeout", 5*time.Second, "Graceful connection drain timeout on SIGINT/SIGTERM")
 
 	return cmd
