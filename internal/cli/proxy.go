@@ -27,6 +27,9 @@ func newProxyCmd(app *App) *cobra.Command {
 		lazyFlag     bool
 		healthAddr   string
 		drainTimeout time.Duration
+		poolSize     int
+		poolWait     time.Duration
+		rwSplit      bool
 	)
 
 	cmd := &cobra.Command{
@@ -51,16 +54,18 @@ func newProxyCmd(app *App) *cobra.Command {
 			}
 
 			srv, err := tunnel.Start(ctx, tunnel.Options{
-				ConnectionName: res.ConnectionName,
-				BindAddr:       bindAddr,
-				Port:           res.Port,
-				IPType:         res.IPType,
-				IAMAuth:        res.IAMAuth,
-				LazyRefresh:    res.LazyRefresh,
-				DrainTimeout:   drainTimeout,
-				HealthAddr:     healthAddr,
-				Logger:         app.Logger,
-				DialOverride:   app.Deps.DialOverride,
+				ConnectionName:  res.ConnectionName,
+				BindAddr:        bindAddr,
+				Port:            res.Port,
+				IPType:          res.IPType,
+				IAMAuth:         res.IAMAuth,
+				LazyRefresh:     res.LazyRefresh,
+				DrainTimeout:    drainTimeout,
+				MaxPoolSize:     poolSize,
+				PoolWaitTimeout: poolWait,
+				HealthAddr:      healthAddr,
+				Logger:          app.Logger,
+				DialOverride:    app.Deps.DialOverride,
 			})
 			if err != nil {
 				return err
@@ -121,12 +126,14 @@ func newProxyCmd(app *App) *cobra.Command {
 					return rrErr
 				}
 				replicaSrv, err = tunnel.Start(ctx, tunnel.Options{
-					ConnectionName: res.ConnectionName,
-					BindAddr:       bindAddr,
-					Port:           replicaPort,
-					DrainTimeout:   drainTimeout,
-					Logger:         app.Logger,
-					DialOverride:   rrDial,
+					ConnectionName:  res.ConnectionName,
+					BindAddr:        bindAddr,
+					Port:            replicaPort,
+					DrainTimeout:    drainTimeout,
+					MaxPoolSize:     poolSize,
+					PoolWaitTimeout: poolWait,
+					Logger:          app.Logger,
+					DialOverride:    rrDial,
 				})
 				if err != nil {
 					_ = srv.Close()
@@ -146,6 +153,8 @@ func newProxyCmd(app *App) *cobra.Command {
 					"healthAddr":     healthAddr,
 					"iamAuth":        res.IAMAuth,
 					"ipType":         res.IPType,
+					"poolSize":       poolSize,
+					"rwSplit":        rwSplit,
 					"exampleConnURI": dbURL,
 				}
 				if replicaSrv != nil {
@@ -157,8 +166,15 @@ func newProxyCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Deps.Stdout, "%s Primary proxy listening on %s -> %s (iam=%v, ip=%s)\n",
 					app.Printer.Badge("OK"), app.Printer.Bold(srv.Addr()), res.ConnectionName.String(), res.IAMAuth, res.IPType)
 				if replicaSrv != nil {
-					fmt.Fprintf(app.Deps.Stdout, "     Read-Replica pool on  %s -> [%s] (round-robin + failover)\n",
-						app.Printer.Bold(replicaSrv.Addr()), strings.Join(replicas, ", "))
+					mode := "round-robin + failover"
+					if rwSplit {
+						mode = "SQL-aware RW split + round-robin failover"
+					}
+					fmt.Fprintf(app.Deps.Stdout, "     Read-Replica pool on  %s -> [%s] (%s)\n",
+						app.Printer.Bold(replicaSrv.Addr()), strings.Join(replicas, ", "), mode)
+				}
+				if poolSize > 0 {
+					fmt.Fprintf(app.Deps.Stdout, "     Connection pool cap:  max %d upstream slots (wait timeout %s)\n", poolSize, poolWait)
 				}
 				if healthAddr != "" {
 					fmt.Fprintf(app.Deps.Stdout, "     Health & Prometheus:  http://%s/healthz  /readyz  /stats  /metrics\n", healthAddr)
@@ -189,6 +205,9 @@ func newProxyCmd(app *App) *cobra.Command {
 	f.BoolVar(&lazyFlag, "lazy-refresh", false, "Use lazy certificate refresh (ideal for Cloud Run / serverless)")
 	f.StringVar(&healthAddr, "health-addr", "", "Optional HTTP probe bind address (e.g. :9090 for /healthz, /readyz, /stats, /metrics)")
 	f.DurationVar(&drainTimeout, "drain-timeout", 5*time.Second, "Graceful connection drain timeout on SIGINT/SIGTERM")
+	f.IntVar(&poolSize, "pool-size", 0, "Optional bounded upstream connection pool cap (0 = unlimited)")
+	f.DurationVar(&poolWait, "pool-wait", 5*time.Second, "Max time to wait for a connection pool slot when --pool-size is set")
+	f.BoolVar(&rwSplit, "rw-split", false, "Enable SQL-aware read/write classification telemetry for replica pools")
 
 	return cmd
 }

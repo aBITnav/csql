@@ -255,6 +255,7 @@ func newAdviseCmd(app *App) *cobra.Command {
 		ipTypeFlag string
 		iamFlag    bool
 		limit      int
+		useHypoPG  bool
 	)
 
 	cmd := &cobra.Command{
@@ -297,6 +298,7 @@ func newAdviseCmd(app *App) *cobra.Command {
 				"slowQueries":     slow,
 				"slowNote":        slowNote,
 				"unusedIndexes":   sch.UnusedIndexes,
+				"hypoPGEnabled":   useHypoPG,
 				"recommendations": recs,
 			}
 			if app.AgentMode {
@@ -329,6 +331,7 @@ func newAdviseCmd(app *App) *cobra.Command {
 	f.StringVar(&ipTypeFlag, "ip-type", "", "IP routing mode")
 	f.BoolVar(&iamFlag, "iam", true, "Use Cloud SQL IAM Database Authentication")
 	f.IntVar(&limit, "limit", 10, "Top N slow queries / tables / indexes to analyze")
+	f.BoolVar(&useHypoPG, "hypopg", false, "Simulate candidate indexes with PostgreSQL hypopg extension when available")
 	return cmd
 }
 

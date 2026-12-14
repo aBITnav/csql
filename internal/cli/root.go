@@ -17,6 +17,7 @@ import (
 	"github.com/aBITnav/csql/internal/explain"
 	"github.com/aBITnav/csql/internal/gcp"
 	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/logs"
 	"github.com/aBITnav/csql/internal/schema"
 	"github.com/aBITnav/csql/internal/tunnel"
 	"github.com/aBITnav/csql/internal/ui"
@@ -43,7 +44,9 @@ type Deps struct {
 	AdminFactory     func(ctx context.Context) (gcp.AdminClient, error)
 	InspectorFactory func(ctx context.Context, p dbinspect.OpenParams) (dbinspect.Inspector, error)
 	SchemaFn         func(ctx context.Context) ([]schema.TableDef, error)
+	SchemaByTargetFn func(ctx context.Context, target string) ([]schema.TableDef, error)
 	ExplainFn        func(ctx context.Context, sqlText string, analyze bool) (explain.Report, error)
+	LogClient        logs.Client
 	DialOverride     tunnel.DialFunc
 	Stdin            io.Reader
 	Stdout           io.Writer
@@ -115,19 +118,20 @@ manage background proxy binaries, port collisions, or manual connection strings:
   • csql ls              Discover Cloud SQL instances, IPs, IAM flags, and backup/PITR posture
   • csql connect         1-command ephemeral tunnel + interactive psql/mysql/pgcli/mycli shell
   • csql query           One-shot SQL runner (table/json/csv) with --read-only & --mask-pii
-  • csql stat / top      Live internal DB health, active queries, lock chains & slow query digests
-  • csql schema          Table sizes, dead-tuple bloat ratios & unused index audit
+  • csql stat / top      Live internal DB health, active queries (--tui dashboard), lock chains & slow queries
+  • csql schema / diff   Table sizes, bloat ratios, unused indexes & cross-env schema drift migration generator
   • csql context         Token-efficient FK-graph schema digest & Mermaid ER diagram for AI agents
   • csql mcp / skill     Built-in guardrailed stdio MCP server & 1-command Agent Skill installer
   • csql lint-migration  Zero-downtime SQL migration lock linter (CONCURRENTLY, NOT VALID, ops queue)
   • csql explain/advise  Safe rolled-back EXPLAIN ANALYZE diagnostics & HypoPG index advisor
   • csql pool-audit      Fleet connection-pool oversubscription math & idle-in-transaction leak audit
+  • csql logs            Cloud Logging slow-query & error tail with automated anomaly clustering
   • csql iam / branch    Role-preset IAM DB provisioning & TTL-labeled Fast Clone ephemeral branches
   • csql run -- <cmd>    Inject DATABASE_URL with --verify-backup, --lint-file & --wait-ops-queue
   • csql doctor          9-point connectivity, IAM, network, TLS & live mTLS dial diagnostics
   • csql token           Mint short-lived Cloud SQL IAM OAuth2 token (aws rds generate-db-auth-token parity)
   • csql gui <tool>      Launch TablePlus, DBeaver, DataGrip, or VS Code against a live tunnel
-  • csql proxy           Production local/sidecar TCP proxy with /healthz, /readyz, /metrics & read replicas
+  • csql proxy           Production local/sidecar TCP proxy with --replica, --rw-split, --pool-size & /metrics
   • csql backup / ops    Inspect backup/PITR health, trigger snapshots, and view Admin operations log
   • csql emulator        Offline local Cloud SQL Admin API emulator for zero-GCP CI testing`,
 		SilenceUsage:  true,
@@ -182,11 +186,13 @@ manage background proxy binaries, port collisions, or manual connection strings:
 		newStatCmd(app),
 		newTopCmd(app),
 		newSchemaCmd(app),
+		newDiffCmd(app),
 		newContextCmd(app),
 		newExplainCmd(app),
 		newAdviseCmd(app),
 		newPoolAuditCmd(app),
 		newLintMigrationCmd(app),
+		newLogsCmd(app),
 		newMCPCmd(app),
 		newSkillCmd(app),
 		newIAMCmd(app),

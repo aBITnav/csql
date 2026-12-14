@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>csql v1.0 — Zero-Config Cloud SQL CLI, Guardrailed MCP Server &amp; DBA Safety Suite</title>
+  <meta name="description" content="Enterprise single-binary Go CLI for Google Cloud SQL (PostgreSQL, MySQL, SQL Server) featuring embedded mTLS 1.3 + IAM, a 4-layer guardrailed MCP server, zero-downtime migration linting, schema drift diffing, and ephemeral Fast Clone branching." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-card: rgba(17, 25, 45, 0.68);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --code-bg: rgba(8, 13, 25, 0.85);
+    }
+    [data-theme="light"] {
+      --bg: #f4f7fc;
+      --bg-card: rgba(255, 255, 255, 0.78);
+      --border: rgba(15, 23, 42, 0.12);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --accent-2: #4f46e5;
+      --ok: #059669;
+      --warn: #d97706;
+      --code-bg: #0f172a;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.18), transparent 36%),
+        radial-gradient(circle at 86% 18%, rgba(129, 140, 248, 0.18), transparent 38%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 80px; }
+    nav {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 20px; border-radius: 16px;
+      background: var(--bg-card); backdrop-filter: blur(18px);
+      border: 1px solid var(--border); margin-bottom: 42px;
+    }
+    .brand { font-weight: 800; font-size: 1.15rem; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+    .pill { font-size: 0.75rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .nav-actions { display: flex; gap: 10px; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 14px; border-radius: 10px; font-size: 0.88rem; font-weight: 600;
+      text-decoration: none; cursor: pointer; border: 1px solid var(--border);
+      background: var(--bg-card); color: var(--text); transition: transform .15s ease, border-color .15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); border-color: var(--accent); }
+    .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border: none; }
+    .hero { text-align: center; padding: 20px 10px 44px; }
+    .hero h1 { font-size: clamp(2rem, 4.4vw, 3.35rem); font-weight: 850; letter-spacing: -0.03em; line-height: 1.12; margin-bottom: 16px; }
+    .grad { background: linear-gradient(135deg, var(--accent), var(--accent-2), var(--ok)); -webkit-background-clip: text; color: transparent; }
+    .hero p { max-width: 760px; margin: 0 auto 26px; color: var(--muted); font-size: 1.08rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin: 28px 0 42px; }
+    .card {
+      background: var(--bg-card); backdrop-filter: blur(18px);
+      border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+    }
+    .stat-val { font-size: 1.7rem; font-weight: 800; color: var(--accent); }
+    .stat-lbl { font-size: 0.85rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-bottom: 42px; }
+    .card h3 { font-size: 1.08rem; margin-bottom: 8px; }
+    .card p { font-size: 0.92rem; color: var(--muted); }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .tab-btn {
+      padding: 7px 14px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--bg-card); color: var(--muted); cursor: pointer; font-weight: 600; font-size: 0.85rem;
+    }
+    .tab-btn.active { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; }
+    pre {
+      background: var(--code-bg); color: #e2e8f0; border-radius: 14px;
+      padding: 18px 20px; overflow-x: auto; font-size: 0.86rem; line-height: 1.55;
+      border: 1px solid var(--border); position: relative;
+    }
+    .copy-btn {
+      position: absolute; top: 10px; right: 10px; font-size: 0.76rem;
+      padding: 4px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(255,255,255,0.08); color: #e2e8f0; cursor: pointer;
+    }
+    h2 { font-size: 1.55rem; letter-spacing: -0.02em; margin: 36px 0 16px; }
+    .cmd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+    .cmd-item { padding: 14px 16px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border); }
+    .cmd-item code { color: var(--accent); font-weight: 700; font-size: 0.9rem; }
+    .cmd-item span { display: block; margin-top: 4px; font-size: 0.84rem; color: var(--muted); }
+    footer { margin-top: 64px; text-align: center; color: var(--muted); font-size: 0.85rem; }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <div class="brand">csql <span class="pill">v1.0.0 · 28 Commands</span></div>
+      <div class="nav-actions">
+        <button class="btn" id="themeBtn" type="button">Toggle Theme</button>
+        <a class="btn btn-primary" href="https://github.com/aBITnav/csql" target="_blank" rel="noopener">GitHub Repo</a>
+      </div>
+    </nav>
+
+    <section class="hero">
+      <h1>The Enterprise <span class="grad">Google Cloud SQL</span> Binary for Humans &amp; AI Agents</h1>
+      <p>Single-binary Go CLI embedding Google's official <code>cloud-sql-go-connector</code> (mTLS 1.3 + IAM AuthN) for PostgreSQL, MySQL &amp; SQL Server — unifying a 4-layer guardrailed MCP server, zero-downtime migration linting, schema drift diffing, Cloud Logging anomaly clustering, interactive DBA TUI, and TTL-reaped Fast Clone branching.</p>
+      <div class="nav-actions" style="justify-content:center;">
+        <a class="btn btn-primary" href="#quickstart">Quick Start</a>
+        <a class="btn" href="#commands">28 Commands</a>
+        <a class="btn" href="https://github.com/aBITnav/csql/blob/main/ROADMAP.md" target="_blank" rel="noopener">Capability Matrix</a>
+      </div>
+    </section>
+
+    <section class="stats">
+      <div class="card"><div class="stat-val">28</div><div class="stat-lbl">Production CLI Commands</div></div>
+      <div class="card"><div class="stat-val">4 Layers</div><div class="stat-lbl">MCP Guardrails (RO · Cost · PII · Audit)</div></div>
+      <div class="card"><div class="stat-val">3 Engines</div><div class="stat-lbl">PostgreSQL · MySQL · SQL Server</div></div>
+      <div class="card"><div class="stat-val">0 Deps</div><div class="stat-lbl">Single Static Go Binary &amp; Offline Emulator</div></div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h3>Guardrailed AI-Agent MCP Runtime</h3>
+        <p><code>csql mcp</code> mounts 8 typed Cloud SQL tools directly into Antigravity, Claude Code, Cursor, or Codex with server-side <code>READ ONLY</code> transactions, <code>EXPLAIN</code> cost gates, session-stable PII pseudonymization (<code>&lt;EMAIL_1&gt;</code>), and redacted JSONL audit logs.</p>
+      </div>
+      <div class="card">
+        <h3>Zero-Outage DBA &amp; Migration Safety</h3>
+        <p><code>csql lint-migration</code> + <code>csql diff</code> + <code>csql run --lint-file --wait-ops-queue --verify-backup</code> prevent blocking locks, active Cloud SQL op-queue collisions, and unbacked DDL rollouts.</p>
+      </div>
+      <div class="card">
+        <h3>Live Observability, TUI &amp; Cloud Logging</h3>
+        <p><code>csql top --tui</code> delivers an interactive full-screen dashboard with <code>EXPLAIN</code> drill-down and safe cancel prompts, paired with <code>csql logs</code> anomaly clustering and <code>csql pool-audit</code> fleet math.</p>
+      </div>
+      <div class="card">
+        <h3>IAM Presets &amp; Ephemeral Branching</h3>
+        <p><code>csql iam grant --preset agent-readonly --exclude-tables</code> automates least-privilege DB grants, while <code>csql branch create --ttl 4h</code> spins up auto-reaped Cloud SQL Fast Clones.</p>
+      </div>
+      <div class="card">
+        <h3>Sidecar Proxy with RW Split &amp; Pool Cap</h3>
+        <p><code>csql proxy --replica --rw-split --pool-size 50 --health-addr :9090</code> runs round-robin read-replica failover, bounded connection pooling, and Prometheus <code>/metrics</code> in a distroless container.</p>
+      </div>
+      <div class="card">
+        <h3>Zero-GCP Offline Emulator</h3>
+        <p><code>csql emulator</code> simulates Cloud SQL Admin v1 (instances, backups, operations, clones, patches, deletes, IAM users) and Cloud Logging v2 so every CI pipeline runs deterministically offline.</p>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>Interactive Workflows</h2>
+      <div class="tabs" id="workflowTabs">
+        <button class="tab-btn active" data-tab="agent">AI Agent + MCP</button>
+        <button class="tab-btn" data-tab="dba">Zero-Outage Migrations</button>
+        <button class="tab-btn" data-tab="branch">IAM &amp; Ephemeral Branches</button>
+        <button class="tab-btn" data-tab="ops">Proxy, TUI &amp; Logs</button>
+      </div>
+      <pre><button class="copy-btn" id="copyBtn" type="button">Copy</button><code id="codeBlock"></code></pre>
+    </section>
+
+    <section id="commands">
+      <h2>Complete 28-Command Surface</h2>
+      <div class="cmd-grid">
+        <div class="cmd-item"><code>csql mcp</code><span>Guardrailed stdio MCP server (8 tools, 4 safety layers)</span></div>
+        <div class="cmd-item"><code>csql context</code><span>Token-budgeted FK-graph schema digest &amp; Mermaid ERD</span></div>
+        <div class="cmd-item"><code>csql skill install</code><span>1-command MCP &amp; SKILL.md installer (Antigravity/Claude/Cursor/Codex)</span></div>
+        <div class="cmd-item"><code>csql diff</code><span>Cross-environment schema drift &amp; linted migration generator</span></div>
+        <div class="cmd-item"><code>csql lint-migration</code><span>Zero-downtime DDL lock linter + live row count &amp; ops check</span></div>
+        <div class="cmd-item"><code>csql explain / advise</code><span>Rolled-back EXPLAIN ANALYZE, HypoPG advisor &amp; bloat audit</span></div>
+        <div class="cmd-item"><code>csql pool-audit</code><span>Cloud Run / GKE connection saturation math &amp; leak detector</span></div>
+        <div class="cmd-item"><code>csql logs</code><span>Cloud Logging tail with automated anomaly clustering</span></div>
+        <div class="cmd-item"><code>csql iam grant</code><span>Least-privilege IAM + DB presets &amp; table exclusions</span></div>
+        <div class="cmd-item"><code>csql branch</code><span>TTL-labeled Cloud SQL Fast Clone create/list/destroy/reap</span></div>
+        <div class="cmd-item"><code>csql stat / top --tui</code><span>Live DB telemetry, locks, slow digests &amp; interactive TUI</span></div>
+        <div class="cmd-item"><code>csql query</code><span>One-shot SQL (table/json/csv) with --read-only &amp; --mask-pii</span></div>
+        <div class="cmd-item"><code>csql proxy</code><span>Sidecar tunnel with --replica, --rw-split, --pool-size &amp; /metrics</span></div>
+        <div class="cmd-item"><code>csql run -- &lt;cmd&gt;</code><span>Ephemeral DATABASE_URL + --lint-file, --wait-ops-queue, --verify-backup</span></div>
+        <div class="cmd-item"><code>csql doctor / token</code><span>9-point connectivity/IAM diagnostics &amp; IAM OAuth2 token minter</span></div>
+        <div class="cmd-item"><code>csql ls / inspect / ops / backup / emulator</code><span>Discovery, topology, backups, GUI launchers &amp; offline CI emulator</span></div>
+      </div>
+    </section>
+
+    <footer>
+      Built cleanly against publicly documented Google Cloud SQL Admin APIs &amp; <code>cloud-sql-go-connector</code>. MIT Licensed ·
+      <a href="https://github.com/aBITnav/csql">aBITnav/csql</a>
+    </footer>
+  </div>
+
+  <script>
+    const snippets = {
+      agent: `# 1. Install MCP config & SKILL.md for your coding agent
+csql skill install --target antigravity -p prod
+
+# 2. Export minimal 1-hop FK schema context from current git diff
+csql context -p prod --from-git-diff --depth 1 --max-tokens 4000
+
+# 3. Start 4-layer guardrailed MCP server (READ ONLY, EXPLAIN cost gate, PII masking, JSONL audit)
+csql mcp -p prod --read-only --mask-pii --max-cost 50000 --audit-log .csql/mcp-audit.jsonl`,
+      dba: `# 1. Diff staging vs prod and emit a zero-downtime migration plan
+csql diff --from staging --to prod --format sql > migrations/0042_sync.sql
+
+# 2. Lint migration against live table sizes & active Cloud SQL Admin operations
+csql lint-migration migrations/0042_sync.sql -p prod --agent
+
+# 3. Execute migration with pre-flight lint, ops-queue wait, and backup/PITR verification
+csql run -p prod --lint-file migrations/0042_sync.sql --wait-ops-queue --verify-backup -- npx prisma migrate deploy`,
+      branch: `# 1. Provision least-privilege read-only AI agent SA excluding PII tables
+csql iam grant -p prod --member serviceAccount:agent@my-proj.iam.gserviceaccount.com \\
+  --preset agent-readonly --exclude-tables users_pii,oauth_tokens --apply
+
+# 2. Spin up a 4-hour right-sized ephemeral Fast Clone branch
+csql branch create pr-42 --from my-proj:us-central1:prod-pg --ttl 4h --tier db-custom-2-8192
+
+# 3. Auto-reap expired ephemeral clones in CI (refuses non-ephemeral prod instances)
+csql branch reap -P my-proj --dry-run`,
+      ops: `# 1. Launch interactive full-screen DBA TUI (tabs, EXPLAIN drill-down, safe PID cancel)
+csql top -p prod --tui
+
+# 2. Tail Cloud Logging slow queries & cluster recurring errors (deadlocks, too many clients)
+csql logs -p prod --since 1h --severity WARNING --agent
+
+# 3. Run sidecar proxy with read-replica failover, bounded connection pool & Prometheus /metrics
+csql proxy -p prod --replica my-proj:us-central1:prod-pg-read-1 \\
+  --rw-split --pool-size 50 --port 5432 --replica-port 5433 --health-addr :9090 --iam`
+    };
+    const codeEl = document.getElementById('codeBlock');
+    const copyBtn = document.getElementById('copyBtn');
+    const setTab = (k) => {
+      codeEl.textContent = snippets[k];
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === k));
+    };
+    document.getElementById('workflowTabs').addEventListener('click', (e) => {
+      if (e.target.dataset.tab) setTab(e.target.dataset.tab);
+    });
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard.writeText(codeEl.textContent);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => copyBtn.textContent = 'Copy', 1400);
+    });
+    document.getElementById('themeBtn').addEventListener('click', () => {
+      const html = document.documentElement;
+      html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
+    });
+    setTab('agent');
+  </script>
+</body>
+</html>

@@ -28,10 +28,12 @@ type Options struct {
 	IPType         instance.IPType // auto, public, private, psc
 	IAMAuth        bool
 	LazyRefresh    bool
-	DrainTimeout   time.Duration // defaults to 5s
-	DialTimeout    time.Duration // defaults to 15s
-	HealthAddr     string        // optional HTTP /healthz & /readyz address (e.g. ":9090")
-	Logger         *slog.Logger
+	DrainTimeout    time.Duration // defaults to 5s
+	DialTimeout     time.Duration // defaults to 15s
+	MaxPoolSize     int           // optional bounded connection pool semaphore (0 = unlimited)
+	PoolWaitTimeout time.Duration // max wait for a pool slot when MaxPoolSize > 0 (defaults to 5s)
+	HealthAddr      string        // optional HTTP /healthz & /readyz address (e.g. ":9090")
+	Logger          *slog.Logger
 
 	// DialOverride allows injecting a custom dialer in tests without contacting GCP.
 	DialOverride DialFunc
@@ -44,6 +46,9 @@ type Stats struct {
 	ActiveConnections int64  `json:"activeConnections"`
 	TotalConnections  int64  `json:"totalConnections"`
 	FailedDials       int64  `json:"failedDials"`
+	PoolMaxSize       int    `json:"poolMaxSize,omitempty"`
+	PoolWaiting       int64  `json:"poolWaiting,omitempty"`
+	PoolRejected      int64  `json:"poolRejected,omitempty"`
 	BytesIn           int64  `json:"bytesIn"`
 	BytesOut          int64  `json:"bytesOut"`
 	Ready             bool   `json:"ready"`
@@ -59,12 +64,15 @@ type Server struct {
 	dialFn       DialFunc
 	healthServer *http.Server
 
-	ready       atomic.Bool
-	activeConns atomic.Int64
-	totalConns  atomic.Int64
-	failedDials atomic.Int64
-	bytesIn     atomic.Int64
-	bytesOut    atomic.Int64
+	ready        atomic.Bool
+	activeConns  atomic.Int64
+	totalConns   atomic.Int64
+	failedDials  atomic.Int64
+	poolSem      chan struct{}
+	poolWaiting  atomic.Int64
+	poolRejected atomic.Int64
+	bytesIn      atomic.Int64
+	bytesOut     atomic.Int64
 
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -107,6 +115,9 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	if opts.DialTimeout <= 0 {
 		opts.DialTimeout = 15 * time.Second
 	}
+	if opts.PoolWaitTimeout <= 0 {
+		opts.PoolWaitTimeout = 5 * time.Second
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -115,6 +126,9 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 	s := &Server{
 		opts:   opts,
 		logger: logger,
+	}
+	if opts.MaxPoolSize > 0 {
+		s.poolSem = make(chan struct{}, opts.MaxPoolSize)
 	}
 
 	if opts.DialOverride != nil {
@@ -239,6 +253,9 @@ func (s *Server) Stats() Stats {
 		ActiveConnections: s.activeConns.Load(),
 		TotalConnections:  s.totalConns.Load(),
 		FailedDials:       s.failedDials.Load(),
+		PoolMaxSize:       s.opts.MaxPoolSize,
+		PoolWaiting:       s.poolWaiting.Load(),
+		PoolRejected:      s.poolRejected.Load(),
 		BytesIn:           s.bytesIn.Load(),
 		BytesOut:          s.bytesOut.Load(),
 		Ready:             s.ready.Load(),
@@ -317,6 +334,27 @@ func (s *Server) acceptLoop(ctx context.Context) {
 func (s *Server) handleConn(ctx context.Context, clientConn net.Conn) {
 	defer s.wg.Done()
 	defer clientConn.Close()
+
+	// Enforce bounded upstream connection pool cap if configured (--pool-size).
+	if s.poolSem != nil {
+		s.poolWaiting.Add(1)
+		timer := time.NewTimer(s.opts.PoolWaitTimeout)
+		select {
+		case s.poolSem <- struct{}{}:
+			timer.Stop()
+			s.poolWaiting.Add(-1)
+			defer func() { <-s.poolSem }()
+		case <-timer.C:
+			s.poolWaiting.Add(-1)
+			s.poolRejected.Add(1)
+			s.logger.Warn("connection rejected: pool wait timeout exceeded", "max_pool_size", s.opts.MaxPoolSize)
+			return
+		case <-ctx.Done():
+			timer.Stop()
+			s.poolWaiting.Add(-1)
+			return
+		}
+	}
 
 	s.totalConns.Add(1)
 	s.activeConns.Add(1)
@@ -405,7 +443,12 @@ func (s *Server) startHealthServer(addr string) error {
 		fmt.Fprintf(w, "# HELP csql_tunnel_connections_total Total accepted TCP connections.\n# TYPE csql_tunnel_connections_total counter\ncsql_tunnel_connections_total{instance=%q} %d\n", st.ConnectionName, st.TotalConnections)
 		fmt.Fprintf(w, "# HELP csql_tunnel_dial_failures_total Total failed upstream Cloud SQL dials.\n# TYPE csql_tunnel_dial_failures_total counter\ncsql_tunnel_dial_failures_total{instance=%q} %d\n", st.ConnectionName, st.FailedDials)
 		fmt.Fprintf(w, "# HELP csql_tunnel_bytes_in_total Total bytes forwarded from client to Cloud SQL.\n# TYPE csql_tunnel_bytes_in_total counter\ncsql_tunnel_bytes_in_total{instance=%q} %d\n", st.ConnectionName, st.BytesIn)
-		fmt.Fprintf(w, "# HELP csql_tunnel_bytes_out_total Total bytes forwarded from Cloud SQL to client.\n# TYPE csql_tunnel_bytes_out_total counter\ncsql_tunnel_bytes_out_total{instance=%q} %d\n", st.ConnectionName, st.BytesOut)
+		fmt.Fprintf(w, "# HELP csql_tunnel_bytes_out_total Total bytes forwarded from client to Cloud SQL.\n# TYPE csql_tunnel_bytes_out_total counter\ncsql_tunnel_bytes_out_total{instance=%q} %d\n", st.ConnectionName, st.BytesOut)
+		if st.PoolMaxSize > 0 {
+			fmt.Fprintf(w, "# HELP csql_tunnel_pool_max_size Configured max upstream connection pool limit.\n# TYPE csql_tunnel_pool_max_size gauge\ncsql_tunnel_pool_max_size{instance=%q} %d\n", st.ConnectionName, st.PoolMaxSize)
+			fmt.Fprintf(w, "# HELP csql_tunnel_pool_waiting Currently queued client connections awaiting a pool slot.\n# TYPE csql_tunnel_pool_waiting gauge\ncsql_tunnel_pool_waiting{instance=%q} %d\n", st.ConnectionName, st.PoolWaiting)
+			fmt.Fprintf(w, "# HELP csql_tunnel_pool_rejected_total Connections rejected due to pool wait timeout.\n# TYPE csql_tunnel_pool_rejected_total counter\ncsql_tunnel_pool_rejected_total{instance=%q} %d\n", st.ConnectionName, st.PoolRejected)
+		}
 	})
 
 	ln, err := net.Listen("tcp", addr)
