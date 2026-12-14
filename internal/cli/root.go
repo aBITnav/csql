@@ -1,0 +1,290 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+
+	"github.com/aBITnav/csql/internal/config"
+	"github.com/aBITnav/csql/internal/gcp"
+	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/tunnel"
+	"github.com/aBITnav/csql/internal/ui"
+	"github.com/spf13/cobra"
+)
+
+// ExitError carries a specific POSIX exit code to main().
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.Code)
+}
+
+func (e *ExitError) Unwrap() error { return e.Err }
+
+// Deps allows injecting mock GCP clients, dialers, and I/O streams in tests.
+type Deps struct {
+	AdminFactory func(ctx context.Context) (gcp.AdminClient, error)
+	DialOverride tunnel.DialFunc
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Stderr       io.Writer
+}
+
+// App holds shared root flags, loaded config, logger, and dependency factories.
+type App struct {
+	Deps Deps
+
+	// Persistent flags
+	ConfigPath string
+	Project    string
+	Profile    string
+	JSONOutput bool
+	NoColor    bool
+	LogLevel   string
+	Yes        bool
+
+	// Resolved runtime state
+	Cfg     *config.Config
+	Logger  *slog.Logger
+	Printer *ui.Printer
+}
+
+// NewRootCmd constructs the complete `csql` Cobra command tree.
+func NewRootCmd(deps Deps) *cobra.Command {
+	if deps.Stdin == nil {
+		deps.Stdin = os.Stdin
+	}
+	if deps.Stdout == nil {
+		deps.Stdout = os.Stdout
+	}
+	if deps.Stderr == nil {
+		deps.Stderr = os.Stderr
+	}
+	if deps.AdminFactory == nil {
+		deps.AdminFactory = func(ctx context.Context) (gcp.AdminClient, error) {
+			return gcp.NewSQLAdminClient(ctx, gcp.ClientOptions{})
+		}
+	}
+
+	app := &App{Deps: deps}
+
+	root := &cobra.Command{
+		Use:   "csql",
+		Short: "Zero-config Cloud SQL developer CLI, diagnostic engine & backup-verified migration runner",
+		Long: `csql is an enterprise-grade, single-binary CLI for Google Cloud SQL (PostgreSQL, MySQL, SQL Server).
+
+It embeds Google's official Cloud SQL Go Connector in-process (mTLS 1.3 + IAM AuthN) so you never have to
+manage background proxy binaries, port collisions, or manual connection strings:
+
+  • csql ls              Discover Cloud SQL instances, IPs, IAM flags, and backup/PITR posture
+  • csql connect         1-command ephemeral tunnel + interactive psql/mysql/pgcli/mycli shell
+  • csql run -- <cmd>    Inject DATABASE_URL for migrations/apps with optional --verify-backup guard
+  • csql doctor          9-point connectivity, IAM, network, TLS & live mTLS dial diagnostics
+  • csql gui <tool>      Launch TablePlus, DBeaver, DataGrip, or VS Code against a live tunnel
+  • csql proxy           Production local/sidecar TCP proxy with /healthz, /readyz & /stats
+  • csql backup          Inspect backup & PITR health or trigger on-demand snapshots`,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			app.Logger = buildLogger(app.LogLevel, app.Deps.Stderr)
+			app.Printer = ui.NewPrinter(app.Deps.Stdout, app.Deps.Stderr, app.Deps.Stdin, app.JSONOutput, app.NoColor)
+
+			// Load .csql.yaml if specified explicitly or discovered in parent directories.
+			cfgFile := strings.TrimSpace(app.ConfigPath)
+			if cfgFile == "" {
+				if discovered, err := config.Discover(""); err == nil {
+					cfgFile = discovered
+				}
+			}
+			if cfgFile != "" {
+				cfg, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				app.Cfg = cfg
+				app.Logger.Debug("loaded config", "path", cfgFile)
+			}
+			return nil
+		},
+	}
+
+	root.SetIn(deps.Stdin)
+	root.SetOut(deps.Stdout)
+	root.SetErr(deps.Stderr)
+
+	pf := root.PersistentFlags()
+	pf.StringVar(&app.ConfigPath, "config", "", "Path to .csql.yaml config file (auto-discovered by default)")
+	pf.StringVarP(&app.Project, "project", "P", "", "GCP project ID (overrides GOOGLE_CLOUD_PROJECT and .csql.yaml)")
+	pf.StringVarP(&app.Profile, "profile", "p", "", "Named profile from .csql.yaml (e.g., dev, staging, prod)")
+	pf.BoolVar(&app.JSONOutput, "json", false, "Emit structured JSON output")
+	pf.BoolVar(&app.NoColor, "no-color", false, "Disable ANSI colors")
+	pf.StringVar(&app.LogLevel, "log-level", "warn", "Log verbosity: debug, info, warn, error")
+	pf.BoolVarP(&app.Yes, "yes", "y", false, "Skip interactive confirmation prompts (for CI / automation)")
+
+	root.AddCommand(
+		newLsCmd(app),
+		newConnectCmd(app),
+		newProxyCmd(app),
+		newRunCmd(app),
+		newDoctorCmd(app),
+		newGUICmd(app),
+		newBackupCmd(app),
+		newInitCmd(app),
+		newVersionCmd(app),
+	)
+
+	return root
+}
+
+// TargetResolution holds merged target settings resolved from CLI flags -> .csql.yaml profile -> interactive discovery.
+type TargetResolution struct {
+	ConnectionName instance.ConnectionName
+	ProfileName    string
+	Profile        config.Profile
+	Database       string
+	User           string
+	IAMAuth        bool
+	IPType         instance.IPType
+	Port           int
+	LazyRefresh    bool
+	Protected      bool
+}
+
+// ResolveTarget merges explicit CLI flags with an optional `.csql.yaml` profile and validates everything.
+func (a *App) ResolveTarget(ctx context.Context, client gcp.AdminClient, instFlag, dbFlag, userFlag, ipTypeFlag string, iamFlag, iamChanged bool, portFlag int, lazyFlag bool, allowInteractive bool) (TargetResolution, error) {
+	var res TargetResolution
+
+	// 1. Load profile defaults if --profile was provided OR no --instance was given and default_profile exists.
+	if a.Cfg != nil && (a.Profile != "" || (instFlag == "" && a.Cfg.DefaultProfile != "")) {
+		pName, prof, err := a.Cfg.ResolveProfile(a.Profile)
+		if err != nil {
+			return res, err
+		}
+		res.ProfileName = pName
+		res.Profile = prof
+		res.Database = prof.Database
+		res.User = prof.User
+		res.IAMAuth = prof.IAMAuth
+		res.Port = prof.Port
+		res.LazyRefresh = prof.LazyRefresh
+		res.Protected = prof.Protected
+		if prof.IPType != "" {
+			ipt, err := instance.ParseIPType(prof.IPType)
+			if err != nil {
+				return res, err
+			}
+			res.IPType = ipt
+		}
+		if instFlag == "" {
+			instFlag = prof.Instance
+		}
+	}
+
+	// 2. Apply explicit CLI flag overrides.
+	if dbFlag != "" {
+		res.Database = dbFlag
+	}
+	if userFlag != "" {
+		res.User = userFlag
+	}
+	if iamChanged {
+		res.IAMAuth = iamFlag
+	}
+	if ipTypeFlag != "" {
+		ipt, err := instance.ParseIPType(ipTypeFlag)
+		if err != nil {
+			return res, err
+		}
+		res.IPType = ipt
+	}
+	if res.IPType == "" {
+		res.IPType = instance.IPTypeAuto
+	}
+	if portFlag != 0 {
+		res.Port = portFlag
+	}
+	if lazyFlag {
+		res.LazyRefresh = true
+	}
+
+	// 3. Interactive instance discovery if still unspecified.
+	if strings.TrimSpace(instFlag) == "" {
+		if !allowInteractive || client == nil {
+			return res, errors.New("instance required: pass --instance project:region:instance or configure a profile in .csql.yaml")
+		}
+		proj := a.ResolveProject(ctx)
+		if proj == "" {
+			return res, errors.New("no --instance or --project specified (run `csql init` or pass `-i project:region:instance`)")
+		}
+		list, err := client.ListInstances(ctx, proj)
+		if err != nil {
+			return res, err
+		}
+		chosen, err := a.Printer.SelectInstance(list)
+		if err != nil {
+			return res, err
+		}
+		instFlag = chosen.ConnectionName
+	}
+
+	cn, err := instance.ParseConnectionName(instFlag)
+	if err != nil {
+		return res, err
+	}
+	res.ConnectionName = cn
+	return res, nil
+}
+
+// ResolveProject returns the active GCP project from --project -> env -> .csql.yaml -> gcloud.
+func (a *App) ResolveProject(ctx context.Context) string {
+	cfgDefault := ""
+	if a.Cfg != nil {
+		cfgDefault = a.Cfg.DefaultProject
+	}
+	return gcp.DetectDefaultProject(ctx, a.Project, cfgDefault)
+}
+
+// EnforceProtectedGuard asks for explicit confirmation if the resolved profile is marked `protected: true`.
+func (a *App) EnforceProtectedGuard(res TargetResolution) error {
+	if !res.Protected || a.Yes {
+		return nil
+	}
+	name := res.ProfileName
+	if name == "" {
+		name = res.ConnectionName.Instance
+	}
+	ok, err := a.Printer.ConfirmProtected(name, res.ConnectionName.String())
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &ExitError{Code: 1, Err: errors.New("aborted protected profile confirmation")}
+	}
+	return nil
+}
+
+func buildLogger(levelStr string, w io.Writer) *slog.Logger {
+	var lvl slog.Level
+	switch strings.ToLower(strings.TrimSpace(levelStr)) {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "info":
+		lvl = slog.LevelInfo
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelWarn
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl}))
+}

@@ -1,0 +1,13 @@
+bin/
+dist/
+coverage.out
+*.test
+*.out
+.env
+.env.*
+!.env.example
+.csql.yaml
+.csql.yml
+.DS_Store
+.idea/
+.vscode/

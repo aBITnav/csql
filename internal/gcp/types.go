@@ -1,0 +1,74 @@
+package gcp
+
+import (
+	"context"
+	"time"
+
+	"github.com/aBITnav/csql/internal/instance"
+)
+
+// InstanceInfo is a clean, engine-normalized snapshot of a Cloud SQL instance.
+type InstanceInfo struct {
+	ConnectionName        string          `json:"connectionName"`
+	Project               string          `json:"project"`
+	Region                string          `json:"region"`
+	Name                  string          `json:"name"`
+	DatabaseVersion       string          `json:"databaseVersion"`
+	Engine                instance.Engine `json:"engine"`
+	State                 string          `json:"state"`
+	Tier                  string          `json:"tier"`
+	Edition               string          `json:"edition,omitempty"`
+	AvailabilityType      string          `json:"availabilityType,omitempty"`
+	PublicIP              string          `json:"publicIP,omitempty"`
+	PrivateIP             string          `json:"privateIP,omitempty"`
+	PSCEnabled            bool            `json:"pscEnabled"`
+	PSCDnsName            string          `json:"pscDnsName,omitempty"`
+	RequireSSL            bool            `json:"requireSSL"`
+	SSLMode               string          `json:"sslMode,omitempty"`
+	IAMAuthEnabled        bool            `json:"iamAuthEnabled"`
+	BackupsEnabled        bool            `json:"backupsEnabled"`
+	PITREnabled           bool            `json:"pitrEnabled"`
+	BackupRetentionCount  int64           `json:"backupRetentionCount,omitempty"`
+	TransactionLogDays    int64           `json:"transactionLogDays,omitempty"`
+	DatabaseFlags         map[string]string `json:"databaseFlags,omitempty"`
+}
+
+// BackupInfo captures metadata for a Cloud SQL backup run.
+type BackupInfo struct {
+	ID          int64     `json:"id"`
+	Status      string    `json:"status"` // SUCCESSFUL, RUNNING, FAILED, ENQUEUED, etc.
+	Type        string    `json:"type"`   // AUTOMATED, ON_DEMAND
+	Description string    `json:"description,omitempty"`
+	StartTime   time.Time `json:"startTime"`
+	EndTime     time.Time `json:"endTime,omitempty"`
+	Location    string    `json:"location,omitempty"`
+}
+
+// OperationInfo represents a Cloud SQL long-running operation.
+type OperationInfo struct {
+	Name          string `json:"name"`
+	OperationType string `json:"operationType"`
+	Status        string `json:"status"` // PENDING, RUNNING, DONE
+	ErrorMessage  string `json:"errorMessage,omitempty"`
+}
+
+// IdentityInfo captures the currently authenticated GCP caller principal.
+type IdentityInfo struct {
+	Principal        string `json:"principal"`
+	Source           string `json:"source"` // adc, metadata, gcloud, env
+	QuotaProject     string `json:"quotaProject,omitempty"`
+	TokenValid       bool   `json:"tokenValid"`
+	TokenExpiry      time.Time `json:"tokenExpiry,omitempty"`
+	IsServiceAccount bool   `json:"isServiceAccount"`
+}
+
+// AdminClient abstracts all Cloud SQL Admin API interactions so every command,
+// diagnostic check, and backup guard is 100% unit-testable without real GCP credentials.
+type AdminClient interface {
+	ListInstances(ctx context.Context, project string) ([]InstanceInfo, error)
+	GetInstance(ctx context.Context, cn instance.ConnectionName) (InstanceInfo, error)
+	ListBackups(ctx context.Context, cn instance.ConnectionName, limit int64) ([]BackupInfo, error)
+	TriggerBackup(ctx context.Context, cn instance.ConnectionName, description string) (OperationInfo, error)
+	WaitOperation(ctx context.Context, project, opName string, pollInterval time.Duration) (OperationInfo, error)
+	DetectIdentity(ctx context.Context) (IdentityInfo, error)
+}

@@ -1,0 +1,37 @@
+# Example csql configuration — copy to .csql.yaml in your repository root.
+# Supports ${ENV_VAR} expansion. Never store raw passwords in this file.
+version: 1
+default_project: my-gcp-project
+default_profile: dev
+
+profiles:
+  dev:
+    description: "Development PostgreSQL instance"
+    instance: "my-gcp-project:us-central1:dev-pg"
+    database: "app"
+    iam_auth: true
+    ip_type: "auto"
+    port: 0 # auto-select collision-free local port
+
+  staging:
+    description: "Staging PostgreSQL instance (Private IP)"
+    instance: "my-gcp-project:us-central1:staging-pg"
+    database: "app"
+    iam_auth: true
+    ip_type: "private"
+    backup_policy:
+      require_automated_backups: true
+      require_pitr: true
+      max_backup_age: "24h"
+
+  prod:
+    description: "Production PostgreSQL (protected + backup-verified)"
+    instance: "my-gcp-project:us-central1:prod-pg"
+    database: "app"
+    iam_auth: true
+    ip_type: "private"
+    protected: true
+    backup_policy:
+      require_automated_backups: true
+      require_pitr: true
+      max_backup_age: "12h"

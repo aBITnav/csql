@@ -1,0 +1,71 @@
+name: "Run Cloud SQL Command via csql"
+description: "Run database migrations or scripts against Google Cloud SQL with embedded mTLS+IAM tunneling and optional pre-migration backup/PITR verification."
+author: "Abhinav Jha (aBITnav)"
+
+inputs:
+  instance:
+    description: "Cloud SQL connection name (project:region:instance)"
+    required: true
+  database:
+    description: "Database name"
+    required: false
+    default: ""
+  user:
+    description: "Database username (auto-derived from Workload Identity principal if iam=true)"
+    required: false
+    default: ""
+  iam:
+    description: "Use Cloud SQL IAM Database Authentication"
+    required: false
+    default: "true"
+  ip-type:
+    description: "IP routing mode: auto, public, private, psc"
+    required: false
+    default: "auto"
+  verify-backup:
+    description: "Verify automated backups, PITR, and RPO freshness before running command"
+    required: false
+    default: "true"
+  take-backup:
+    description: "Trigger and wait for an on-demand Cloud SQL backup before running command"
+    required: false
+    default: "false"
+  max-backup-age:
+    description: "Maximum allowed age of latest successful backup (e.g. 24h, 12h)"
+    required: false
+    default: "24h"
+  command:
+    description: "Shell command to execute with DATABASE_URL injected (e.g., npx prisma migrate deploy)"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: "1.25"
+    - name: Build csql
+      shell: bash
+      run: |
+        go build -o "${RUNNER_TEMP}/csql" "${GITHUB_ACTION_PATH}/cmd/csql"
+    - name: Execute command with ephemeral Cloud SQL tunnel
+      shell: bash
+      env:
+        CSQL_INSTANCE: ${{ inputs.instance }}
+        CSQL_DATABASE: ${{ inputs.database }}
+        CSQL_USER: ${{ inputs.user }}
+        CSQL_IAM: ${{ inputs.iam }}
+        CSQL_IP_TYPE: ${{ inputs.ip-type }}
+        CSQL_VERIFY_BACKUP: ${{ inputs.verify-backup }}
+        CSQL_TAKE_BACKUP: ${{ inputs.take-backup }}
+        CSQL_MAX_BACKUP_AGE: ${{ inputs.max-backup-age }}
+        CSQL_CMD: ${{ inputs.command }}
+      run: |
+        ARGS=(run -y -i "$CSQL_INSTANCE" --ip-type "$CSQL_IP_TYPE" --max-backup-age "$CSQL_MAX_BACKUP_AGE")
+        if [ -n "$CSQL_DATABASE" ]; then ARGS+=(-d "$CSQL_DATABASE"); fi
+        if [ -n "$CSQL_USER" ]; then ARGS+=(-u "$CSQL_USER"); fi
+        if [ "$CSQL_IAM" = "true" ]; then ARGS+=(--iam); fi
+        if [ "$CSQL_VERIFY_BACKUP" = "true" ]; then ARGS+=(--verify-backup); fi
+        if [ "$CSQL_TAKE_BACKUP" = "true" ]; then ARGS+=(--take-backup); fi
+        "${RUNNER_TEMP}/csql" "${ARGS[@]}" -- bash -euo pipefail -c "$CSQL_CMD"
