@@ -1,6 +1,6 @@
-# csql — Enterprise Zero-Config CLI & Observability Suite for Google Cloud SQL
+# csql — Enterprise Zero-Config CLI, Guardrailed MCP Server & DBA Safety Suite for Google Cloud SQL
 
-**Single-binary Go CLI embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN) — bringing AWS RDS & Azure Database developer-experience parity plus live internal DB observability, diagnostics, and backup/PITR-verified CI migrations to Google Cloud SQL.**
+**Single-binary Go CLI embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN) — combining AWS RDS / Azure Database DX parity, live internal DB observability, zero-downtime migration linting, ephemeral Fast Clone branching, and a 4-layer guardrailed MCP server for AI coding agents.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -10,14 +10,21 @@
 
 ## Why `csql`?
 
-`csql` closes the daily developer-experience gaps between **AWS RDS / Azure Database tooling** and **Google Cloud SQL** in one zero-dependency binary:
+`csql` closes both the **AWS RDS / Azure Database DX gaps** and the **production AI-agent & DBA reliability gaps** on Google Cloud SQL in one zero-dependency binary:
 
-- **Zero Background Proxy Friction:** Embeds Google's official `cloud.google.com/go/cloudsqlconn` directly in-process (mTLS 1.3 + IAM AuthN, collision-free ephemeral ports, TCP half-close, graceful draining).
-- **AWS & Azure CLI Parity:** `csql token` (like `aws rds generate-db-auth-token`), `csql query` (one-shot SQL to Table/JSON/CSV with server-side `--read-only`), `csql proxy --replica` (round-robin failover read-replica routing + Prometheus `/metrics`), `csql ops` (RDS Events parity), and `csql emulator` (offline LocalStack-style Admin API emulator).
-- **Live Internal DB Observability:** `csql stat`, `csql top`, and `csql schema` connect directly through the encrypted tunnel (`pgx/v5` & `go-sql-driver/mysql`) to inspect **active queries, blocking lock chains, `pg_stat_statements` / `performance_schema` slow queries, cache hit ratio, connection headroom, replication lag, dead-tuple bloat, and unused indexes**.
-- **Pre-Migration Data Protection Guard:** `csql run --verify-backup` / `--take-backup` verifies Automated Backups, Point-in-Time Recovery (PITR), and RPO freshness before running Prisma/Alembic/Flyway migrations (exiting with code `2` if unsafe).
+- **Guardrailed AI-Agent Database Runtime (`csql mcp`, `--agent`, `csql context`, `csql skill install`):**
+  - Built-in zero-dependency **stdio JSON-RPC 2.0 MCP server** with 8 typed Cloud SQL tools and 4 hard safety layers: server-side `READ ONLY` transactions, pre-execution `EXPLAIN` cost gate (`--max-cost`), deterministic session-scoped **streaming PII pseudonymization** (`--mask-pii`), and a redacted JSONL audit log.
+  - **`csql context --from-git-diff --depth 1`** replaces giant `pg_dump` dumps with a ~90% smaller FK-graph schema digest + PII tags + Mermaid ER diagrams.
+  - Global **`--agent`** & **`--max-tokens`** flags emit compact deterministic JSON envelopes with machine-readable `CSQL_ERR_*` codes and self-healing `nextCommands[]`.
+- **Zero-Outage DBA & Migration Safety (`csql lint-migration`, `csql explain`, `csql advise`, `csql pool-audit`):**
+  - Static + live-table-size SQL migration lock linter (`LOCK001`–`LOCK006` + `OPS001` active Cloud SQL operation queue check) integrated directly into `csql run --lint-file --wait-ops-queue --verify-backup`.
+  - Safe rolled-back `EXPLAIN (ANALYZE, BUFFERS)` analyzer + `hypopg` virtual index simulator + Cloud Run/GKE fleet connection-pool oversubscription calculator.
+- **Zero-Friction IAM & Ephemeral Branching (`csql iam`, `csql branch`):**
+  - Role-preset Cloud SQL IAM DB provisioning (`agent-readonly`, `dev-readonly`, `app-readwrite`, `migrator`) with `--exclude-tables` and engine-level `default_transaction_read_only = on`.
+  - TTL-labeled Cloud SQL Fast Clone ephemeral branches (`create`, `list`, `destroy`, `reap --dry-run`) with non-ephemeral production deletion protection.
+- **Full Connectivity, Observability & Offline CI Parity:** Embedded mTLS 1.3 + IAM tunnels (`connect`, `gui`, `proxy --replica` + Prometheus `/metrics`), live DB introspection (`stat`, `top`, `schema`, `query`), 9-point `doctor`, `token`, `backup`, `ops`, and offline `emulator`.
 
-> See **[ROADMAP.md](ROADMAP.md)** for the complete **Shipped Now vs. Roadmap (Client-Side vs. Upstream Cloud SQL API Dependencies)** matrix.
+> See **[ROADMAP.md](ROADMAP.md)** for the complete **Shipped Now (v0.3.0) vs. Roadmap** matrix.
 
 ---
 
@@ -25,48 +32,55 @@
 
 ```mermaid
 flowchart LR
-    Dev["Developer / GitHub Actions"] --> CLI["csql Binary (Go + Embedded cloud-sql-go-connector)"]
-    CLI -->|"ADC / WIF Auth"| Admin["Cloud SQL Admin API (Discovery, Doctor, Ops, Backup Guard)"]
+    Agent["AI Coding Agents (Antigravity / Claude / Cursor / Codex)"] -->|"stdio JSON-RPC 2.0 MCP or --agent"| CLI["csql Binary (Go + Embedded cloud-sql-go-connector)"]
+    Dev["Developer / GitHub Actions"] --> CLI
+    CLI -->|"ADC / WIF Auth"| Admin["Cloud SQL Admin API (Discovery, Doctor, Ops, Backup Guard, Fast Clone Branching)"]
     CLI -->|"mTLS 1.3 + IAM AuthN"| Tunnel["Ephemeral 127.0.0.1:PORT Loopback Tunnel"]
-    Tunnel --> Inspect["csql stat / top / schema / query (pgx & mysql)"]
-    Tunnel --> Shell["psql / pgcli / mysql / mycli / sqlcmd"]
-    Tunnel --> GUI["TablePlus / DBeaver / DataGrip / VS Code"]
-    Tunnel --> Run["csql run -- prisma / alembic / flyway / app"]
-    Tunnel --> Sidecar["/healthz · /readyz · /stats · /metrics (Prometheus)"]
-    Tunnel --> CloudSQL["Cloud SQL (Primary + Read Replicas)"]
+    Tunnel --> Guard["4-Layer Guardrail Engine (READ ONLY · EXPLAIN Cost Gate · Streaming PII Redactor · JSONL Audit)"]
+    Guard --> Inspect["csql stat / top / schema / context / explain / advise / pool-audit / query"]
+    Tunnel --> Shell["psql / pgcli / mysql / mycli / sqlcmd & GUI Launchers"]
+    Tunnel --> Run["csql run --lint-file --wait-ops-queue --verify-backup -- prisma / alembic / flyway"]
+    Tunnel --> Sidecar["csql proxy (/healthz · /readyz · /stats · /metrics + Read Replicas)"]
+    Tunnel --> CloudSQL["Cloud SQL (Primary + Read Replicas + Ephemeral Clones)"]
 ```
 
 ---
 
-## Command Reference (16 Commands)
+## Command Reference (26 Commands)
 
-### Connectivity, Shells & Proxying
+### AI-Agent Core & Guardrailed MCP Server
 | Command | Purpose |
 | :--- | :--- |
-| **`csql ls`** | Discover Cloud SQL instances with engine, state, Public/Private/PSC endpoints, IAM flag, and Backup/PITR status (`--json`, `--engine`). |
-| **`csql inspect`** | Deep topology & security view: Primary/Replicas, HA, CMEK KMS key, storage auto-resize, SSL mode, maintenance window, and DB flags. |
-| **`csql connect`** | Opens an ephemeral mTLS+IAM tunnel, derives the exact PG/MySQL IAM username, and launches `psql`, `pgcli`, `mysql`, `mycli`, or `sqlcmd`. |
-| **`csql gui <tool>`** | Launches **TablePlus**, **DBeaver**, **DataGrip**, or **VS Code** pre-wired to an active ephemeral tunnel. |
-| **`csql proxy`** | Managed local or K8s sidecar proxy with `--replica` round-robin failover read pool, graceful drain, and HTTP `/healthz`, `/readyz`, `/stats`, **`/metrics` (Prometheus)**. |
-| **`csql token`** | Mints a short-lived Cloud SQL IAM OAuth2 token + derived IAM DB username (`export PGPASSWORD=$(csql token --raw)`). |
+| **`csql mcp`** | Guardrailed stdio JSON-RPC 2.0 MCP server (8 tools: `csql_schema_context`, `csql_safe_query`, `csql_explain`, `csql_health`, `csql_top_queries`, `csql_lint_migration`, `csql_backup_status`, `csql_doctor`) with `--read-only`, `--mask-pii`, `--max-cost`, and `--audit-log`. |
+| **`csql context`** | Exports a token-budgeted FK-graph schema digest (`--tables`, `--from-git-diff`, `--depth`, `--format compact\|mermaid\|json`) annotated with `PII:*` column tags. |
+| **`csql skill install`** | Installs ready-to-use MCP server JSON configs and `SKILL.md` / rules for `--target antigravity\|claude\|cursor\|codex`. |
 
-### Live Internal DB Observability & Ad-Hoc SQL
+### Zero-Outage DBA, Migration Safety & Performance
 | Command | Purpose |
 | :--- | :--- |
-| **`csql stat`** | Live internal DB health (`--watch 2s`): connections (`% of max`), active/idle/idle-in-tx, buffer cache hit ratio, DB size, lock waiters, and replication lag. |
-| **`csql top`** | Live activity monitor (`--watch 2s`): running queries, **lock contention / blocking chains**, and **top slow query digests** (`pg_stat_statements` / `performance_schema`). |
-| **`csql schema`** | Table sizes, live rows, **dead-tuple bloat ratios**, index sizes, and **unused indexes (`0 scans`)**. |
-| **`csql query`** | One-shot SQL runner (`--format table\|json\|csv`, `--file`, stdin) with server-side **`--read-only`** transactions (default on `protected` profiles) and `--timeout`. |
+| **`csql lint-migration`** | Lints SQL migrations for blocking locks (`CONCURRENTLY`, `NOT VALID`, `ALTER COLUMN TYPE`, `lock_timeout`, `NOT NULL`, destructive DDL) + live table row counts & active Cloud SQL Admin operations (exit code `4` on blocking errors). |
+| **`csql explain`** | Runs safe rolled-back `EXPLAIN (FORMAT JSON)` / `--analyze` (`ANALYZE, BUFFERS`), flagging large Seq Scans, external disk sorts, stale stats, and candidate `CREATE INDEX CONCURRENTLY` DDL. |
+| **`csql advise`** | Correlates `pg_stat_statements` / `performance_schema`, dead-tuple bloat, and unused `0-scan` indexes into prioritized tuning SQL. |
+| **`csql pool-audit`** | Calculates worst-case Cloud Run / GKE HPA fleet connection math (`--max-replicas × --pool-size` vs `max_connections`) and detects `idle in transaction` session leaks. |
 
-### Diagnostics, Data Protection, Operations & Offline Testing
+### IAM Provisioning & Ephemeral Cloud SQL Branching
 | Command | Purpose |
 | :--- | :--- |
-| **`csql doctor`** | 9-point connectivity, IAM flag, VPC/Private IP/PSC, TLS, Backup/PITR, MySQL 8.4/PG advisories, local CLI, and live mTLS port-3307 dial latency diagnostics with copy-paste `gcloud` fixes. |
-| **`csql run -- <cmd>`** | Injects `DATABASE_URL` + `PG*`/`MYSQL*` into any migration or app command with `--verify-backup` (exit code `2` on unsafe RPO/PITR) and `--take-backup`. |
-| **`csql backup`** | `status` (RPO/PITR policy gate), `list` (recent runs), and `create` (trigger & wait for on-demand snapshot). |
-| **`csql ops`** | Lists recent Cloud SQL Admin operations (failovers, backups, maintenance, patches) with duration and initiator. |
-| **`csql emulator`** | Offline in-memory Cloud SQL Admin API v1 emulator (`CSQL_ADMIN_ENDPOINT`) for zero-GCP local testing & CI. |
-| **`csql init`** | Scaffolds `.csql.yaml` multi-environment profiles (`dev`, `staging`, `prod` with `protected: true` guards). |
+| **`csql iam grant\|check\|plan`** | Automates end-to-end Cloud SQL IAM DB onboarding (`agent-readonly`, `dev-readonly`, `app-readwrite`, `migrator`), `--exclude-tables`, `ALTER DEFAULT PRIVILEGES`, and PG `default_transaction_read_only = on`. |
+| **`csql branch create\|list\|destroy\|reap`** | Manages TTL-labeled Cloud SQL Fast Clones (`--from`, `--ttl 4h`, `--tier`, `--point-in-time`), auto-reaps expired clones, and blocks deletion of non-ephemeral production instances. |
+
+### Connectivity, Shells, Live Observability & Operations
+| Command | Purpose |
+| :--- | :--- |
+| **`csql ls` / `csql inspect`** | Discover instances, IPs, IAM flags, Backup/PITR posture, replicas, CMEK keys, and DB flags. |
+| **`csql connect` / `csql gui`** | Ephemeral mTLS+IAM tunnel + `psql`/`pgcli`/`mysql`/`mycli`/`sqlcmd` or **TablePlus / DBeaver / DataGrip / VS Code**. |
+| **`csql query`** | One-shot SQL runner (`table\|json\|csv`) with `--read-only`, **`--mask-pii`**, `--agent`, `--max-rows`, and `--timeout`. |
+| **`csql stat` / `csql top` / `csql schema`** | Live internal DB health, active queries, blocking lock chains, slow query digests, dead-tuple bloat, and unused indexes. |
+| **`csql run -- <cmd>`** | Injects `DATABASE_URL` + `PG*`/`MYSQL*` with `--verify-backup`, `--take-backup`, **`--lint-file`**, and **`--wait-ops-queue`**. |
+| **`csql proxy`** | Production local/sidecar TCP proxy with `--replica` round-robin failover pool and `/healthz`, `/readyz`, `/stats`, `/metrics`. |
+| **`csql doctor` / `csql token`** | 9-point connectivity/IAM/TLS/backup diagnostics and short-lived IAM OAuth2 token minting. |
+| **`csql backup` / `csql ops`** | Backup/PITR policy gate, on-demand snapshots, and Cloud SQL Admin operations log. |
+| **`csql emulator` / `csql init` / `csql version`** | Offline Cloud SQL Admin API v1 emulator (supporting clones, patches, deletes, IAM users), `.csql.yaml` scaffolding, and build version info. |
 
 ---
 
@@ -83,62 +97,44 @@ cd csql && make build
 
 ### Common Workflows
 ```bash
-# 1. Diagnose connectivity, IAM & backup readiness in 2 seconds
-csql doctor -i my-proj:us-central1:prod-pg --iam
+# 1. Mount guardrailed MCP + Agent Skill in one command
+csql skill install --target antigravity -p prod
+csql mcp -p prod --read-only --mask-pii --max-cost 50000 --audit-log ./csql-mcp.jsonl
 
-# 2. Check internal DB health, blocking locks & slow queries live
-csql stat -i my-proj:us-central1:prod-pg --watch 3s
-csql top  -i my-proj:us-central1:prod-pg --slow
-csql schema -i my-proj:us-central1:prod-pg
+# 2. Export minimal FK-neighborhood schema context for an AI agent
+csql context -p prod --from-git-diff --depth 1 --max-tokens 4000
 
-# 3. Run read-only SQL directly to CSV / JSON
-csql query -i my-proj:us-central1:prod-pg --read-only --format csv "SELECT id, status FROM orders LIMIT 50"
+# 3. Lint + ops-queue wait + backup-verify before applying production migrations
+csql run -p prod --lint-file ./migrations/0042.sql --wait-ops-queue --verify-backup -- npx prisma migrate deploy
 
-# 4. Run a backup-verified Prisma/Alembic migration
-csql run -i my-proj:us-central1:prod-pg -d app --iam --verify-backup -- npx prisma migrate deploy
+# 4. Run fleet connection pool math & safe EXPLAIN diagnostics
+csql pool-audit -p prod --max-replicas 40 --pool-size 10 --agent
+csql explain -p prod --analyze "SELECT * FROM orders WHERE tenant_id = 42 AND status = 'PENDING'"
 
-# 5. Sidecar proxy with Prometheus /metrics and round-robin read-replica routing
-csql proxy -i my-proj:us-central1:prod-pg \
-  --replica my-proj:us-central1:prod-pg-read-1 \
-  --replica my-proj:us-central1:prod-pg-read-2 \
-  --port 5432 --replica-port 5433 --health-addr :9090 --iam
+# 5. Provision a read-only AI agent SA excluding PII tables
+csql iam grant -p prod --member serviceAccount:agent@my-proj.iam.gserviceaccount.com \
+  --preset agent-readonly --exclude-tables users_pii,oauth_tokens --apply
 
-# 6. Test offline with zero GCP credentials
+# 6. Spin up a 4-hour ephemeral Fast Clone branch for PR/agent verification
+csql branch create pr-42 --from my-proj:us-central1:prod-pg --ttl 4h --tier db-custom-2-8192
+csql branch reap -P my-proj --dry-run
+
+# 7. Test everything offline with zero GCP credentials
 csql emulator --bind 127.0.0.1:8099 --project-id local-dev
-```
-
----
-
-## Reusable GitHub Action (`action.yml`)
-
-```yaml
-- uses: google-github-actions/auth@v2
-  with:
-    workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
-    service_account: ${{ secrets.MIGRATOR_SA }}
-
-- name: Run backup-verified migration
-  uses: aBITnav/csql@main
-  with:
-    instance: my-gcp-project:us-central1:prod-pg
-    database: app
-    iam: "true"
-    verify-backup: "true"
-    max-backup-age: "12h"
-    command: npx prisma migrate deploy
 ```
 
 ---
 
 ## Exit Codes
 
-| Code | Meaning |
-| :-: | :--- |
-| `0` | Success |
-| `1` | Generic CLI, config, or runtime error |
-| `2` | Pre-migration Data Protection / Backup Guard failed (`--verify-backup` or `csql backup status`) |
-| `3` | `csql doctor` reported one or more `FAIL` checks |
-| `N` | Exact exit code propagated from child process in `csql run` / `csql connect` |
+| Code | Meaning | `--agent` Error Code |
+| :-: | :--- | :--- |
+| `0` | Success | — |
+| `1` | Generic CLI, config, IAM, or runtime error | `CSQL_ERR_*` (`ADC_MISSING`, `PERMISSION_DENIED`, `OP_IN_PROGRESS`, ...) |
+| `2` | Pre-migration Data Protection / Backup Guard failed | `CSQL_ERR_BACKUP_POLICY_FAILED` |
+| `3` | `csql doctor` reported one or more `FAIL` checks | `CSQL_ERR_DOCTOR_FAILED` |
+| `4` | `csql lint-migration` / `csql run --lint-file` detected blocking lock or active-op ERRORs | `CSQL_ERR_MIGRATION_LOCK_UNSAFE` |
+| `N` | Exact exit code propagated from child process in `csql run` / `csql connect` | — |
 
 ---
 

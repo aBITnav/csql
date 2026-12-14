@@ -3,12 +3,15 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/aBITnav/csql/internal/backup"
 	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/migrate"
 	"github.com/aBITnav/csql/internal/runner"
 	"github.com/spf13/cobra"
 )
@@ -29,6 +32,8 @@ func newRunCmd(app *App) *cobra.Command {
 		requirePITR    bool
 		backupDesc     string
 		engineOverride string
+		lintFile       string
+		waitOpsQueue   bool
 	)
 
 	cmd := &cobra.Command{
@@ -64,6 +69,58 @@ checks (automated backups, PITR, and backup freshness RPO) — exiting with code
 			}
 			if err := app.EnforceProtectedGuard(res); err != nil {
 				return err
+			}
+
+			// Wait for any active Cloud SQL Admin operations if --wait-ops-queue is set.
+			if waitOpsQueue {
+				ops, oErr := client.ListOperations(ctx, res.ConnectionName, 10)
+				if oErr != nil {
+					return fmt.Errorf("checking Cloud SQL operations queue: %w", oErr)
+				}
+				for _, op := range ops {
+					st := strings.ToUpper(op.Status)
+					if st == "RUNNING" || st == "PENDING" {
+						fmt.Fprintf(app.Deps.Stderr, "%s Waiting for active Cloud SQL operation %s (%s)...\n",
+							app.Printer.Badge("WAIT"), op.Name, op.OperationType)
+						if _, wErr := client.WaitOperation(ctx, res.ConnectionName.Project, op.Name, 3*time.Second); wErr != nil {
+							return fmt.Errorf("waiting for operation %s: %w", op.Name, wErr)
+						}
+					}
+				}
+			}
+
+			// Run zero-downtime migration linter pre-flight if --lint-file is specified.
+			if strings.TrimSpace(lintFile) != "" {
+				rawSQL, rErr := os.ReadFile(lintFile)
+				if rErr != nil {
+					return fmt.Errorf("reading --lint-file %s: %w", lintFile, rErr)
+				}
+				lintOpts := migrate.Options{}
+				if ops, oErr := client.ListOperations(ctx, res.ConnectionName, 5); oErr == nil {
+					lintOpts.ActiveOperations = ops
+				}
+				if app.Deps.SchemaFn != nil {
+					if tables, sErr := app.Deps.SchemaFn(ctx); sErr == nil {
+						counts := make(map[string]int64, len(tables))
+						for _, t := range tables {
+							counts[strings.ToLower(t.Name)] = t.ApproxRows
+						}
+						lintOpts.TableRowCounts = counts
+					}
+				}
+				lrep := migrate.Lint(string(rawSQL), lintOpts)
+				if !lrep.Safe {
+					for _, finding := range lrep.Findings {
+						if finding.Severity == migrate.SeverityError {
+							fmt.Fprintf(app.Deps.Stderr, "%s [%s] stmt #%d: %s\n       Fix: %s\n",
+								app.Printer.Badge("FAIL"), finding.Rule, finding.Statement, finding.Message, finding.Remediation)
+						}
+					}
+					return &ExitError{
+						Code: ExitCodeLintFailed,
+						Err:  fmt.Errorf("migration lint failed for %s (%d blocking errors)", lintFile, lrep.ErrorCount),
+					}
+				}
 			}
 
 			// Determine engine & IAM username from instance metadata.
@@ -159,6 +216,8 @@ checks (automated backups, PITR, and backup freshness RPO) — exiting with code
 	f.BoolVar(&requirePITR, "require-pitr", true, "Require Point-in-Time Recovery (PITR) when --verify-backup is set")
 	f.StringVar(&backupDesc, "backup-description", "", "Optional description when --take-backup is set")
 	f.StringVar(&engineOverride, "engine", "", "Override engine detection (postgres, mysql, sqlserver)")
+	f.StringVar(&lintFile, "lint-file", "", "Optional SQL migration file to lint for zero-downtime lock safety before execution (exit 4 on errors)")
+	f.BoolVar(&waitOpsQueue, "wait-ops-queue", false, "Wait for any RUNNING/PENDING Cloud SQL Admin operations to finish before executing")
 
 	return cmd
 }

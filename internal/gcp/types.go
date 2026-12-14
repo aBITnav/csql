@@ -37,7 +37,16 @@ type InstanceInfo struct {
 	ReplicaNames          []string          `json:"replicaNames,omitempty"`
 	MasterInstanceName    string            `json:"masterInstanceName,omitempty"`
 	MaintenanceWindow     string            `json:"maintenanceWindow,omitempty"`
+	Labels                map[string]string `json:"labels,omitempty"`
 	DatabaseFlags         map[string]string `json:"databaseFlags,omitempty"`
+}
+
+// CloneRequest describes an ephemeral Cloud SQL Fast Clone / PITR branch request.
+type CloneRequest struct {
+	DestinationName string            `json:"destinationName"`
+	PointInTime     *time.Time        `json:"pointInTime,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	Tier            string            `json:"tier,omitempty"`
 }
 
 // BackupInfo captures metadata for a Cloud SQL backup run.
@@ -89,6 +98,10 @@ type AdminClient interface {
 	ListBackups(ctx context.Context, cn instance.ConnectionName, limit int64) ([]BackupInfo, error)
 	ListOperations(ctx context.Context, cn instance.ConnectionName, limit int64) ([]OperationInfo, error)
 	TriggerBackup(ctx context.Context, cn instance.ConnectionName, description string) (OperationInfo, error)
+	CloneInstance(ctx context.Context, src instance.ConnectionName, req CloneRequest) (OperationInfo, error)
+	PatchInstance(ctx context.Context, cn instance.ConnectionName, tier string, labels map[string]string) (OperationInfo, error)
+	DeleteInstance(ctx context.Context, cn instance.ConnectionName) (OperationInfo, error)
+	CreateIAMUser(ctx context.Context, cn instance.ConnectionName, dbUser string, isServiceAccount bool) (OperationInfo, error)
 	WaitOperation(ctx context.Context, project, opName string, pollInterval time.Duration) (OperationInfo, error)
 	DetectIdentity(ctx context.Context) (IdentityInfo, error)
 	AccessToken(ctx context.Context) (TokenInfo, error)

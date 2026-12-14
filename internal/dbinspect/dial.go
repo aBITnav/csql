@@ -17,6 +17,15 @@ import (
 // Open opens a live *sql.DB connection through the local csql mTLS+IAM tunnel
 // and returns an engine-specific Inspector.
 func Open(ctx context.Context, p OpenParams) (Inspector, error) {
+	db, err := OpenRaw(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return NewFromSQLDB(db, p.Engine, p.Database), nil
+}
+
+// OpenRaw opens and pings a raw *sql.DB through the local csql loopback tunnel.
+func OpenRaw(ctx context.Context, p OpenParams) (*sql.DB, error) {
 	host := p.Host
 	if host == "" {
 		host = "127.0.0.1"
@@ -83,7 +92,7 @@ func Open(ctx context.Context, p OpenParams) (Inspector, error) {
 		return nil, fmt.Errorf("connecting to %s over tunnel %s:%d: %w", p.Engine, host, p.Port, err)
 	}
 
-	return NewFromSQLDB(db, p.Engine, p.Database), nil
+	return db, nil
 }
 
 // HumanBytes formats byte counts cleanly (e.g., 14.2 MiB, 2.4 GiB).

@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/aBITnav/csql/internal/dbinspect"
+	"github.com/aBITnav/csql/internal/explain"
 	"github.com/aBITnav/csql/internal/gcp"
 	"github.com/aBITnav/csql/internal/instance"
 	"github.com/aBITnav/csql/internal/runner"
+	"github.com/aBITnav/csql/internal/schema"
 )
 
 type cliMockAdmin struct {
@@ -101,8 +103,8 @@ func (f *fakeInspector) SchemaStats(context.Context, int) (dbinspect.SchemaSnaps
 }
 func (f *fakeInspector) ExecuteQuery(_ context.Context, _ string, opts dbinspect.QueryOptions) (dbinspect.QueryResult, error) {
 	return dbinspect.QueryResult{
-		Columns:    []string{"version", "count"},
-		Rows:       [][]string{{"PostgreSQL 16.4", "125000"}},
+		Columns:    []string{"version", "count", "customer_email"},
+		Rows:       [][]string{{"PostgreSQL 16.4", "125000", "alice@example.com"}},
 		RowCount:   1,
 		DurationMs: 2.34,
 		ReadOnly:   opts.ReadOnly,
@@ -111,6 +113,48 @@ func (f *fakeInspector) ExecuteQuery(_ context.Context, _ string, opts dbinspect
 func (f *fakeInspector) Close() error { return nil }
 func (m *cliMockAdmin) TriggerBackup(context.Context, instance.ConnectionName, string) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{Name: "op-cli-1", Status: "DONE"}, nil
+}
+func (m *cliMockAdmin) CloneInstance(_ context.Context, src instance.ConnectionName, req gcp.CloneRequest) (gcp.OperationInfo, error) {
+	for _, inst := range m.instances {
+		if inst.ConnectionName == src.String() {
+			cp := inst
+			cp.Name = req.DestinationName
+			cp.ConnectionName = src.Project + ":" + src.Region + ":" + req.DestinationName
+			cp.Labels = map[string]string{}
+			m.instances = append(m.instances, cp)
+			return gcp.OperationInfo{Name: "op-clone-1", Status: "DONE"}, nil
+		}
+	}
+	return gcp.OperationInfo{}, errors.New("source instance not found")
+}
+func (m *cliMockAdmin) PatchInstance(_ context.Context, cn instance.ConnectionName, tier string, labels map[string]string) (gcp.OperationInfo, error) {
+	for i := range m.instances {
+		if m.instances[i].ConnectionName == cn.String() {
+			if tier != "" {
+				m.instances[i].Tier = tier
+			}
+			if m.instances[i].Labels == nil {
+				m.instances[i].Labels = map[string]string{}
+			}
+			for k, v := range labels {
+				m.instances[i].Labels[k] = v
+			}
+			return gcp.OperationInfo{Name: "op-patch-1", Status: "DONE"}, nil
+		}
+	}
+	return gcp.OperationInfo{}, errors.New("instance not found")
+}
+func (m *cliMockAdmin) DeleteInstance(_ context.Context, cn instance.ConnectionName) (gcp.OperationInfo, error) {
+	for i := range m.instances {
+		if m.instances[i].ConnectionName == cn.String() {
+			m.instances = append(m.instances[:i], m.instances[i+1:]...)
+			return gcp.OperationInfo{Name: "op-del-1", Status: "DONE"}, nil
+		}
+	}
+	return gcp.OperationInfo{}, errors.New("instance not found")
+}
+func (m *cliMockAdmin) CreateIAMUser(context.Context, instance.ConnectionName, string, bool) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-user-1", Status: "DONE"}, nil
 }
 func (m *cliMockAdmin) WaitOperation(context.Context, string, string, time.Duration) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{Name: "op-cli-1", Status: "DONE"}, nil
@@ -169,24 +213,59 @@ func TestCLIEndToEndCommands(t *testing.T) {
 		}
 	}()
 
-	runCmd := func(args ...string) (string, string, error) {
+	runCmdWithStdin := func(stdin string, args ...string) (string, string, error) {
 		var stdout, stderr bytes.Buffer
 		root := NewRootCmd(Deps{
 			AdminFactory: func(context.Context) (gcp.AdminClient, error) { return mock, nil },
 			InspectorFactory: func(context.Context, dbinspect.OpenParams) (dbinspect.Inspector, error) {
 				return &fakeInspector{}, nil
 			},
+			SchemaFn: func(context.Context) ([]schema.TableDef, error) {
+				return []schema.TableDef{
+					{
+						Schema: "public", Name: "users", ApproxRows: 50000, SizeHuman: "20 MiB",
+						Columns: []schema.ColumnDef{
+							{Name: "id", Type: "bigint", PrimaryKey: true},
+							{Name: "email", Type: "text", PII: "EMAIL"},
+						},
+					},
+					{
+						Schema: "public", Name: "orders", ApproxRows: 500000, SizeHuman: "412 MiB",
+						Columns: []schema.ColumnDef{
+							{Name: "id", Type: "bigint", PrimaryKey: true},
+							{Name: "user_id", Type: "bigint", ForeignKey: "users.id"},
+							{Name: "status", Type: "text"},
+						},
+					},
+				}, nil
+			},
+			ExplainFn: func(context.Context, string, bool) (explain.Report, error) {
+				return explain.Report{
+					Engine:           instance.EnginePostgres,
+					Analyzed:         true,
+					TotalCost:        12500.5,
+					ExecutionTimeMs:  340.2,
+					HasLargeSeqScan:  true,
+					CandidateIndexes: []string{"CREATE INDEX CONCURRENTLY idx_orders_status ON orders (status);"},
+					Issues: []explain.Issue{
+						{Code: "SEQ_SCAN_LARGE_TABLE", Severity: "HIGH", Relation: "orders", Message: "Seq Scan on orders", Recommendation: "Add index on status"},
+					},
+				}, nil
+			},
 			DialOverride: func(ctx context.Context) (net.Conn, error) {
 				var d net.Dialer
 				return d.DialContext(ctx, "tcp", ln.Addr().String())
 			},
-			Stdin:  strings.NewReader(""),
+			Stdin:  strings.NewReader(stdin),
 			Stdout: &stdout,
 			Stderr: &stderr,
 		})
 		root.SetArgs(args)
 		err := root.ExecuteContext(context.Background())
 		return stdout.String(), stderr.String(), err
+	}
+	runCmd := func(args ...string) (string, string, error) {
+		return runCmdWithStdin("", args...)
 	}
 
 	// 1. csql ls --json
@@ -274,7 +353,81 @@ func TestCLIEndToEndCommands(t *testing.T) {
 		t.Fatalf("csql schema failed: out=%q err=%v", out, err)
 	}
 
-	// 9. Verify backup guard returns ExitCodeBackupGuardFailed (2) on unsafe instance
+	// 9. Phase A: context (compact & mermaid), query --mask-pii --agent, skill install, mcp stdio
+	out, _, err = runCmd("context", "-i", "acme-proj:us-central1:prod-pg", "--tables", "orders", "--depth", "1")
+	if err != nil || !strings.Contains(out, "PII:EMAIL") || !strings.Contains(out, "FK->users.id") {
+		t.Fatalf("csql context compact failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("context", "-i", "acme-proj:us-central1:prod-pg", "--tables", "orders", "--format", "mermaid")
+	if err != nil || !strings.Contains(out, "erDiagram") {
+		t.Fatalf("csql context mermaid failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("query", "-i", "acme-proj:us-central1:prod-pg", "--mask-pii", "--agent", "SELECT * FROM orders")
+	if err != nil || strings.Contains(out, "alice@example.com") || !strings.Contains(out, "<EMAIL_1>") {
+		t.Fatalf("csql query --mask-pii --agent failed: out=%q err=%v", out, err)
+	}
+	skillDir := t.TempDir()
+	out, _, err = runCmd("skill", "install", "--target", "antigravity", "--dir", skillDir, "--agent")
+	if err != nil || !strings.Contains(out, "SKILL.md") {
+		t.Fatalf("csql skill install failed: out=%q err=%v", out, err)
+	}
+	mcpReq := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n"
+	out, _, err = runCmdWithStdin(mcpReq, "mcp", "-i", "acme-proj:us-central1:prod-pg", "--read-only", "--mask-pii")
+	if err != nil || !strings.Contains(out, "csql_safe_query") {
+		t.Fatalf("csql mcp stdio failed: out=%q err=%v", out, err)
+	}
+
+	// 10. Phase B: lint-migration (exit 4 on unsafe, 0 on safe), run --lint-file, explain, advise, pool-audit
+	unsafeFile := filepath.Join(t.TempDir(), "unsafe.sql")
+	_ = os.WriteFile(unsafeFile, []byte("CREATE INDEX idx_bad ON orders (status);"), 0o644)
+	_, _, err = runCmd("lint-migration", "-i", "acme-proj:us-central1:prod-pg", unsafeFile)
+	var lintErr *ExitError
+	if !errors.As(err, &lintErr) || lintErr.Code != ExitCodeLintFailed {
+		t.Fatalf("expected ExitCodeLintFailed (4), got %v", err)
+	}
+	_, _, err = runCmd("run", "-i", "acme-proj:us-central1:prod-pg", "--lint-file", unsafeFile, "--", "/bin/echo", "NO")
+	if !errors.As(err, &lintErr) || lintErr.Code != ExitCodeLintFailed {
+		t.Fatalf("expected csql run --lint-file exit code 4, got %v", err)
+	}
+	safeFile := filepath.Join(t.TempDir(), "safe.sql")
+	_ = os.WriteFile(safeFile, []byte("SET lock_timeout = '3s';\nCREATE INDEX CONCURRENTLY idx_ok ON orders (status);"), 0o644)
+	out, _, err = runCmd("lint-migration", "-i", "acme-proj:us-central1:prod-pg", safeFile, "--agent")
+	if err != nil || !strings.Contains(out, `"safe":true`) {
+		t.Fatalf("safe lint-migration failed: out=%q err=%v", out, err)
+	}
+
+	out, _, err = runCmd("explain", "-i", "acme-proj:us-central1:prod-pg", "SELECT * FROM orders WHERE status = 'PENDING'")
+	if err != nil || !strings.Contains(out, "SEQ_SCAN_LARGE_TABLE") || !strings.Contains(out, "CREATE INDEX CONCURRENTLY") {
+		t.Fatalf("csql explain failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("advise", "-i", "acme-proj:us-central1:prod-pg", "--no-color")
+	if err != nil || !strings.Contains(out, "DROP INDEX CONCURRENTLY") {
+		t.Fatalf("csql advise failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("pool-audit", "-i", "acme-proj:us-central1:prod-pg", "--max-replicas", "30", "--pool-size", "10", "--agent")
+	if err != nil || !strings.Contains(out, `"status":"CRITICAL"`) {
+		t.Fatalf("csql pool-audit failed: out=%q err=%v", out, err)
+	}
+
+	// 11. Phase C: iam grant & branch create -> list -> reap -> destroy
+	out, _, err = runCmd("iam", "grant", "-i", "acme-proj:us-central1:prod-pg", "--member", "serviceAccount:bot@acme-proj.iam.gserviceaccount.com", "--preset", "agent-readonly", "--exclude-tables", "users_pii", "--agent")
+	if err != nil || !strings.Contains(out, "default_transaction_read_only = on") {
+		t.Fatalf("csql iam grant failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("branch", "create", "pr-42", "--from", "acme-proj:us-central1:prod-pg", "--ttl", "2h", "--tier", "db-custom-2-8192", "--agent")
+	if err != nil || !strings.Contains(out, "csql-br-pr-42") {
+		t.Fatalf("csql branch create failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("branch", "list", "-P", "acme-proj", "--agent")
+	if err != nil || !strings.Contains(out, "pr-42") {
+		t.Fatalf("csql branch list failed: out=%q err=%v", out, err)
+	}
+	out, _, err = runCmd("branch", "destroy", "pr-42", "-P", "acme-proj", "--yes", "--agent")
+	if err != nil || !strings.Contains(out, "csql-br-pr-42") {
+		t.Fatalf("csql branch destroy failed: out=%q err=%v", out, err)
+	}
+
+	// 12. Verify backup guard returns ExitCodeBackupGuardFailed (2) on unsafe instance
 	mock.instances[0].PITREnabled = false
 	_, _, err = runCmd("backup", "status", "-i", "acme-proj:us-central1:prod-pg")
 	var exitErr *ExitError

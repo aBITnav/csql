@@ -14,6 +14,7 @@ import (
 
 	"github.com/aBITnav/csql/internal/dbinspect"
 	"github.com/aBITnav/csql/internal/instance"
+	"github.com/aBITnav/csql/internal/redact"
 	"github.com/aBITnav/csql/internal/tunnel"
 	"github.com/spf13/cobra"
 )
@@ -108,6 +109,7 @@ func newQueryCmd(app *App) *cobra.Command {
 		fileFlag   string
 		format     string
 		readOnly   bool
+		maskPII    bool
 		maxRows    int
 		timeout    time.Duration
 	)
@@ -167,7 +169,15 @@ func newQueryCmd(app *App) *cobra.Command {
 				return err
 			}
 
+			var piiStats redact.Stats
+			if maskPII {
+				qr, piiStats = redact.New(true).RedactQueryResult(qr)
+			}
+
 			fmtMode := strings.ToLower(strings.TrimSpace(format))
+			if app.AgentMode {
+				return app.EmitAgentSuccess("query", map[string]any{"result": qr, "piiRedacted": piiStats})
+			}
 			if app.JSONOutput || fmtMode == "json" {
 				return app.Printer.PrintJSON(qr)
 			}
@@ -195,6 +205,7 @@ func newQueryCmd(app *App) *cobra.Command {
 	f.StringVarP(&fileFlag, "file", "f", "", "Read SQL query from file")
 	f.StringVar(&format, "format", "table", "Output format: table, json, csv")
 	f.BoolVar(&readOnly, "read-only", false, "Enforce server-side READ ONLY transaction (default true on protected profiles)")
+	f.BoolVar(&maskPII, "mask-pii", false, "Redact and pseudonymize PII/secret columns and values before output")
 	f.IntVar(&maxRows, "max-rows", 1000, "Maximum rows to fetch")
 	f.DurationVar(&timeout, "timeout", 30*time.Second, "Query execution timeout")
 	return cmd

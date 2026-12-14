@@ -101,6 +101,18 @@ func (f *fakeBackupAdmin) TriggerBackup(_ context.Context, _ instance.Connection
 func (f *fakeBackupAdmin) WaitOperation(_ context.Context, _, opName string, _ time.Duration) (gcp.OperationInfo, error) {
 	return gcp.OperationInfo{Name: opName, Status: "DONE"}, nil
 }
+func (f *fakeBackupAdmin) CloneInstance(context.Context, instance.ConnectionName, gcp.CloneRequest) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-clone", Status: "DONE"}, nil
+}
+func (f *fakeBackupAdmin) PatchInstance(context.Context, instance.ConnectionName, string, map[string]string) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-patch", Status: "DONE"}, nil
+}
+func (f *fakeBackupAdmin) DeleteInstance(context.Context, instance.ConnectionName) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-del", Status: "DONE"}, nil
+}
+func (f *fakeBackupAdmin) CreateIAMUser(context.Context, instance.ConnectionName, string, bool) (gcp.OperationInfo, error) {
+	return gcp.OperationInfo{Name: "op-user", Status: "DONE"}, nil
+}
 func (f *fakeBackupAdmin) DetectIdentity(context.Context) (gcp.IdentityInfo, error) {
 	return gcp.IdentityInfo{Principal: "dev@example.com", TokenValid: true}, nil
 }

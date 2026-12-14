@@ -22,9 +22,10 @@ type SeedInstance struct {
 	Tier            string `json:"tier"`
 	PublicIP        string `json:"publicIP"`
 	PrivateIP       string `json:"privateIP"`
-	IAMAuth         bool   `json:"iamAuth"`
-	BackupsEnabled  bool   `json:"backupsEnabled"`
-	PITREnabled     bool   `json:"pitrEnabled"`
+	IAMAuth         bool              `json:"iamAuth"`
+	BackupsEnabled  bool              `json:"backupsEnabled"`
+	PITREnabled     bool              `json:"pitrEnabled"`
+	Labels          map[string]string `json:"labels,omitempty"`
 }
 
 // Server implements an offline, in-memory Google Cloud SQL Admin API v1 emulator
@@ -171,6 +172,14 @@ func (s *Server) handleV1Projects(w http.ResponseWriter, r *http.Request) {
 		s.handleListInstances(w, project)
 	case len(parts) == 3 && parts[1] == "instances" && r.Method == http.MethodGet:
 		s.handleGetInstance(w, project, parts[2])
+	case len(parts) == 3 && parts[1] == "instances" && r.Method == http.MethodPatch:
+		s.handlePatchInstance(w, r, project, parts[2])
+	case len(parts) == 3 && parts[1] == "instances" && r.Method == http.MethodDelete:
+		s.handleDeleteInstance(w, project, parts[2])
+	case len(parts) == 4 && parts[1] == "instances" && parts[3] == "clone" && r.Method == http.MethodPost:
+		s.handleCloneInstance(w, r, project, parts[2])
+	case len(parts) == 4 && parts[1] == "instances" && parts[3] == "users" && r.Method == http.MethodPost:
+		s.handleCreateUser(w, r, project, parts[2])
 	case len(parts) == 4 && parts[1] == "instances" && parts[3] == "backupRuns" && r.Method == http.MethodGet:
 		s.handleListBackups(w, project, parts[2])
 	case len(parts) == 4 && parts[1] == "instances" && parts[3] == "backupRuns" && r.Method == http.MethodPost:
@@ -203,6 +212,111 @@ func (s *Server) handleGetInstance(w http.ResponseWriter, project, name string) 
 		return
 	}
 	writeJSON(w, http.StatusOK, toSQLAdminInstance(seed))
+}
+
+func (s *Server) handleCloneInstance(w http.ResponseWriter, r *http.Request, project, srcName string) {
+	var body struct {
+		CloneContext struct {
+			DestinationInstanceName string `json:"destinationInstanceName"`
+		} `json:"cloneContext"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	dst := strings.TrimSpace(body.CloneContext.DestinationInstanceName)
+	if dst == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "destinationInstanceName is required"})
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src, ok := s.instances[project][srcName]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "source instance not found"})
+		return
+	}
+	cloned := src
+	cloned.Name = dst
+	cloned.Labels = make(map[string]string)
+	s.instances[project][dst] = cloned
+
+	op := s.recordOpLocked(project, dst, "CLONE")
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) handlePatchInstance(w http.ResponseWriter, r *http.Request, project, name string) {
+	var body struct {
+		Settings struct {
+			Tier       string            `json:"tier"`
+			UserLabels map[string]string `json:"userLabels"`
+		} `json:"settings"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, ok := s.instances[project][name]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "instance not found"})
+		return
+	}
+	if body.Settings.Tier != "" {
+		inst.Tier = body.Settings.Tier
+	}
+	if len(body.Settings.UserLabels) > 0 {
+		if inst.Labels == nil {
+			inst.Labels = make(map[string]string)
+		}
+		for k, v := range body.Settings.UserLabels {
+			inst.Labels[k] = v
+		}
+	}
+	s.instances[project][name] = inst
+	op := s.recordOpLocked(project, name, "UPDATE")
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) handleDeleteInstance(w http.ResponseWriter, project, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.instances[project][name]; !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "instance not found"})
+		return
+	}
+	delete(s.instances[project], name)
+	op := s.recordOpLocked(project, name, "DELETE")
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request, project, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.instances[project][name]; !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "instance not found"})
+		return
+	}
+	op := s.recordOpLocked(project, name, "CREATE_USER")
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) recordOpLocked(project, target, opType string) map[string]any {
+	id := s.seq.Add(1)
+	now := time.Now().UTC().Format(time.RFC3339)
+	if s.operations[project] == nil {
+		s.operations[project] = make(map[string]map[string]any)
+	}
+	opName := fmt.Sprintf("op-emu-%d", id)
+	op := map[string]any{
+		"name":          opName,
+		"operationType": opType,
+		"status":        "DONE",
+		"targetId":      target,
+		"insertTime":    now,
+		"startTime":     now,
+		"endTime":       now,
+		"user":          "emulator@local",
+	}
+	s.operations[project][opName] = op
+	return op
 }
 
 func (s *Server) handleListBackups(w http.ResponseWriter, project, name string) {
@@ -305,6 +419,7 @@ func toSQLAdminInstance(seed SeedInstance) map[string]any {
 			"dataDiskSizeGb":    "100",
 			"dataDiskType":      "PD_SSD",
 			"storageAutoResize": true,
+			"userLabels":        seed.Labels,
 			"ipConfiguration": map[string]any{
 				"requireSsl": true,
 				"sslMode":    "TRUSTED_CLIENT_CERTIFICATE_REQUIRED",
