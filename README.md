@@ -2,6 +2,7 @@
 
 **Single-binary Go CLI (`v1.0.0`) embedding `cloud-sql-go-connector` (mTLS 1.3 + IAM AuthN) across PostgreSQL, MySQL, and SQL Server — unifying AWS RDS / Azure Database DX parity, a 4-layer guardrailed MCP server for AI agents, zero-downtime migration linting & schema drift diffing, Cloud Logging anomaly clustering, interactive DBA TUI, and TTL-reaped Fast Clone branching.**
 
+[![CI](https://github.com/aBITnav/csql/actions/workflows/ci.yml/badge.svg)](https://github.com/aBITnav/csql/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Cloud SQL](https://img.shields.io/badge/Google%20Cloud-Cloud%20SQL-4285F4?logo=google-cloud&logoColor=white)](https://cloud.google.com/sql)
